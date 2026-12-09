@@ -1,0 +1,7 @@
+/target
+/instalador/target
+/dist/
+/memoria/
+/lince.toml
+*.log
+*.gen.json

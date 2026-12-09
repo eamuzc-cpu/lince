@@ -1,0 +1,16 @@
+{
+  "name": "Lince Móvil",
+  "short_name": "Lince",
+  "id": "/movil",
+  "start_url": "/movil",
+  "scope": "/movil",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0D0E",
+  "theme_color": "#0B0D0E",
+  "lang": "es",
+  "icons": [
+    {"src": "/movil/icono-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/movil/icono-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}
+  ]
+}

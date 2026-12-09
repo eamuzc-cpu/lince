@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Lince Móvil</title>
+<meta name="theme-color" content="#0B0D0E">
+<link rel="manifest" href="/movil/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/movil/icono-192.png">
+<link rel="stylesheet" href="/movil/movil.css">
+<script type="importmap">
+{"imports":{"three":"/vendor/three.module.js","three/addons/":"/vendor/addons/"}}
+</script>
+<script type="module" src="/movil/movil.js"></script>
+</head>
+<body>
+<header class="barra">
+  <button type="button" id="btn-sesion" class="sesion" aria-haspopup="dialog"><span id="sesion-nom">Lince</span> <span aria-hidden="true">▾</span></button>
+  <span class="conexion" id="conexion" data-e="ambar" role="status"><i aria-hidden="true"></i><span id="conexion-t">conectando</span></span>
+  <button type="button" id="btn-ajustes" class="engranaje" aria-label="Ajustes" aria-haspopup="dialog">⚙</button>
+</header>
+
+<div id="aviso-pc" class="aviso-pc" role="alert" hidden>
+  <span>Tu PC o Lince está apagado. Ves lo último guardado.</span>
+  <button type="button" id="btn-reintentar" class="btn">Reintentar</button>
+</div>
+
+<main>
+  <section id="v-mapa" class="vista" aria-label="Observatorio">
+    <div id="pildora" class="pildora" role="status">Conectando…</div>
+    <div id="escena" class="escena"></div>
+    <div id="cerebro" class="cerebro" hidden>
+      <input type="search" id="cerebro-buscar" placeholder="Buscar por título" aria-label="Buscar por título" autocomplete="off">
+      <div id="cerebro-resultados" class="resultados" hidden></div>
+      <div id="cerebro-lienzo" class="escena"></div>
+      <p id="cerebro-info" class="cerebro-info" role="status"></p>
+    </div>
+    <div id="sectores" class="sectores" role="group" aria-label="Sector del mapa">
+      <button type="button" data-s="orbes" aria-pressed="true">Órbitas</button><button type="button" data-s="archivos" aria-pressed="false">Archivos</button><button type="button" data-s="memoria" aria-pressed="false">Memoria</button><button type="button" data-s="historial" aria-pressed="false">Historial</button><button type="button" data-s="mcp" aria-pressed="false">MCP</button>
+    </div>
+  </section>
+
+  <section id="v-chat" class="vista" aria-label="Chat" hidden>
+    <div id="mensajes" class="mensajes" role="log" aria-live="polite"></div>
+    <div id="cola" class="cola" hidden></div>
+    <form id="componer" class="componer">
+      <div id="durante" class="durante" hidden>
+        <label><input type="radio" name="modo" value="encolar" checked> Encolar</label>
+        <label><input type="radio" name="modo" value="guiar"> Guiar ahora</label>
+        <button type="button" id="btn-cancelar" class="btn peligro">Cancelar tarea</button>
+      </div>
+      <div class="fila">
+        <button type="button" id="btn-mic" class="btn redondo" aria-label="Mantén pulsado para dictar" title="Mantén pulsado para dictar">🎙</button>
+        <textarea id="texto" rows="1" placeholder="Habla con el director…" aria-label="Mensaje para el director"></textarea>
+        <button type="submit" class="btn pri" id="btn-enviar">Enviar</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="v-actividad" class="vista desliza" aria-label="Actividad" hidden>
+    <h2>Cambios en la carpeta</h2><div id="cambios"></div>
+    <h2>Checkpoints</h2><div id="checkpoints"></div>
+    <h2>Bitácora</h2><ol id="bitacora" class="bitacora"></ol>
+  </section>
+
+  <section id="v-control" class="vista desliza" aria-label="Control" hidden>
+    <h2>Agentes</h2><div id="equipo-ctl"></div>
+    <h2>Cuentas y saldos</h2><div id="saldos"></div>
+    <h2>Tu PC</h2><div id="sistema"></div>
+    <h2>Aplicación</h2><button type="button" class="btn" id="btn-ajustes-2" aria-haspopup="dialog">⚙ Ajustes</button>
+    <h2>Sesiones</h2><div id="sesiones"></div>
+    <h2>Historial</h2><div id="historial"></div>
+  </section>
+</main>
+
+<nav class="tabs" aria-label="Secciones">
+  <button type="button" data-v="mapa" aria-current="page"><span aria-hidden="true">◉</span>Observatorio</button>
+  <button type="button" data-v="chat"><span aria-hidden="true">✦</span>Chat</button>
+  <button type="button" data-v="actividad"><span aria-hidden="true">≡</span>Actividad</button>
+  <button type="button" data-v="control"><span aria-hidden="true">⌾</span>Control</button>
+</nav>
+
+<dialog id="hoja" class="hoja" aria-labelledby="hoja-tit">
+  <div class="hoja-cab"><h1 id="hoja-tit"></h1><button type="button" class="btn" id="hoja-x" aria-label="Cerrar">✕</button></div>
+  <div id="hoja-cuerpo" class="hoja-cuerpo"></div>
+</dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

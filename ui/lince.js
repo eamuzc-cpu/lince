@@ -1,0 +1,3649 @@
+/* Lince: dashboard. Todo texto que viene del servidor entra con textContent / setAttribute: nunca innerHTML.
+   La única excepción es el Markdown, que pasa entero por DOMPurify en md.js. */
+import {md} from '/md.js';
+import {crearArchivos, sinCabecera, calidadDe, ORIGEN_MEMORIA, PALETA_MEMORIA} from '/constelacion3d.js';
+import {crearHistorial} from '/historial3d.js';
+import {crearHerramientas, ORIGEN_MCP} from '/mcp3d.js';
+import {crearAgentes} from '/agentes.js';
+import {crearSistemaSolar} from '/sistema-solar.js';
+import {crearHijos} from '/hijos.js';
+import {notasEnChat} from '/notas-chat.js';
+import {crearDuelo} from '/duelo.js';
+import {crearAsteroides} from '/asteroides.js';
+import {crearCine} from '/cine.js';
+const NS = 'http://www.w3.org/2000/svg';
+const $ = id => document.getElementById(id);
+let winReduce = false; // ¿Windows tiene apagados los «Efectos de animación»? (lo informa el servidor)
+let reducir = false; // «Siempre animado» es el defecto; Windows solo cuenta si la preferencia es «Seguir a Windows»
+let PREFS = null;
+let ATAJOS = {izq: 'Ctrl+B', abajo: 'Ctrl+J', der: 'Ctrl+Alt+B', solo3d: 'Ctrl+.', nueva: 'Ctrl+T', cerrar: 'Ctrl+W', enviar: 'Ctrl+Enter', cine: 'Ctrl+Alt+C'};
+const AMBAR = '#E59A38', CIAN = '#4CC9B0', BERM = '#D9534F';
+const BARRA = 42;
+
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  e.append(...kids);
+  return e;
+}
+function s(tag, attrs = {}, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (parent) parent.append(e);
+  return e;
+}
+const colorOk = c => /^#[0-9a-f]{3,8}$/i.test(c) ? c : '#9AA5A8';
+const recortar = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
+const hora = ts => new Date(ts).toLocaleTimeString('es-CL', {hour12: false});
+const norm = n => n.replace(/[^A-Za-z0-9_-]/g, '_');
+const ls = {
+  get(k, def = null) { try { const v = localStorage.getItem(k); return v === null ? def : JSON.parse(v); } catch { return def; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* sin almacenamiento: no se recuerda */ } },
+  del(k) { try { localStorage.removeItem(k); } catch { /* idem */ } },
+};
+
+/* ---------- esqueletos: la forma de cada zona mientras llegan sus datos ---------- */
+const ANCHOS = [72, 54, 86, 40, 66, 80, 48, 60];
+function esqueleto(clase, n) {
+  return h('div', {class: clase, 'aria-hidden': 'true'}, ...Array.from({length: n}, (_, i) => {
+    const e = h('i', {class: 'esq'}); e.style.width = ANCHOS[i % ANCHOS.length] + '%'; return e;
+  }));
+}
+const mientras = (cont, n = 6) => { if (!cont.childElementCount) cont.append(h('li', {'aria-hidden': 'true'}, esqueleto('esq-filas', n))); };
+
+/* ---------- estado del cliente ---------- */
+const cfg = { director: null, directorModelo: null, agentes: [], modelos: [], porId: new Map(), carpetaDefecto: '' };
+const sesiones = new Map();        // id -> {id, nombre, carpeta, S, es}
+let activa = null;                 // sesión visible
+let S = nuevoEstado();             // estado de la sesión visible (o de la que se está procesando)
+function nuevoEstado() {
+  return { est: new Map(), logs: new Map(), ordenes: new Map(), enVuelo: new Map(), usos: new Map(), chat: [],
+           avisos: [], cargado: false, cola: [], parcial: '', hayAntes: false, primerN: null, cuentaDe: new Map(), hechos: [], recientes: new Set(), memCosto: null, sel: null, filtro: null, doc: null, sucio: true,
+           dev: null, gasto: null, toques: new Map(), abiertas: new Set(), rutas: new Set(), pruebas: new Map(), devDet: undefined, devForm: null, devUlt: null, devPath: null, sels: [], pvModo: false, pvMsg: '', pvEstadoSel: '', vista: null };
+}
+const esActiva = () => !!activa && S === activa.S;
+const nombre = id => cfg.porId.get(id)?.nombre ?? id;
+const url = p => `/api/sesiones/${activa.id}${p}`;
+const OCUPADOS = new Set(['pensando', 'trabajando', 'esperando', 'necesita_ayuda']);
+const ocupada = o => [...o.S.est.values()].some(e => OCUPADOS.has(e));
+
+const MSG = {
+  pensando: ['activo', 'activo'], trabajando: ['activo', 'activo'],
+  inactivo: ['descansando', 'descansando'], listo: ['descansando', 'descansando'],
+  fallo: ['con error', 'error'], necesita_ayuda: ['necesita ayuda', 'ayuda'], esperando: ['esperando', 'esperando']
+};
+const msgEstado = e => MSG[e] ?? ['descansando', 'descansando'];
+
+/* =====================================================================
+   CAJONES ACOPLADOS A LAS ORILLAS (izquierda, derecha, abajo).
+   Cada cajón tiene hasta 2 ranuras (apiladas, o lado a lado abajo); cada ranura, pestañas de módulos.
+   El mapa 3D ocupa siempre lo que queda libre en el centro.
+   ===================================================================== */
+const RAIL = 28, MIN_DOCK = 180, MIN_MAPA = 320;
+const MODULOS = {
+  mem: {nombre: 'Memoria', cuerpo: 'm-mem'}, mcp: {nombre: 'MCP', cuerpo: 'm-mcp'},
+  arch: {nombre: 'Archivos', cuerpo: 'm-arch'}, camb: {nombre: 'Cambios', cuerpo: 'm-camb'},
+  chat: {nombre: 'Director', cuerpo: 'm-chat'}, insp: {nombre: 'Inspector', cuerpo: 'm-insp'}, prev: {nombre: 'Vista previa', cuerpo: 'm-preview'}, sis: {nombre: 'Sistema', cuerpo: 'm-sistema'},
+  bit: {nombre: 'Bitácora', cuerpo: 'bitacora'}, hist: {nombre: 'Historial', cuerpo: 'm-hist'}, agentes: {nombre: 'Agentes', cuerpo: 'm-agentes'},
+};
+const ORILLAS = ['izq', 'der', 'abajo'];
+const ORILLA_NOMBRE = {izq: 'izquierdo', der: 'derecho', abajo: 'inferior'};
+const defDocks = () => ({
+  izq: {abierto: true, tam: 340, div: .5, slots: [{tabs: ['arch', 'mem', 'hist', 'mcp', 'agentes', 'camb'], activa: 'arch'}, {tabs: [], activa: null}]},
+  der: {abierto: true, tam: 380, div: .6, slots: [{tabs: ['chat', 'prev'], activa: 'chat'}, {tabs: ['insp'], activa: 'insp'}]},
+  abajo: {abierto: true, tam: 200, div: .5, slots: [{tabs: ['bit', 'sis'], activa: 'bit'}, {tabs: [], activa: null}]},
+});
+/** Lee el layout guardado y lo sanea: cada módulo exactamente una vez, tamaños numéricos. */
+function cargarDocks() {
+  const def = defDocks(), g = ls.get('lince.docks');
+  if (!g || typeof g !== 'object') return def;
+  const visto = new Set(), out = {};
+  for (const o of ORILLAS) {
+    const d = g[o], base = def[o];
+    if (!d || !Array.isArray(d.slots) || d.slots.length !== 2) return def;
+    out[o] = {abierto: d.abierto !== false, tam: Number.isFinite(d.tam) ? Math.max(MIN_DOCK, d.tam) : base.tam,
+              div: Number.isFinite(d.div) ? Math.min(.85, Math.max(.15, d.div)) : .5, slots: []};
+    for (const sl of d.slots) {
+      const tabs = (Array.isArray(sl.tabs) ? sl.tabs : []).filter(id => MODULOS[id] && !visto.has(id) && visto.add(id));
+      out[o].slots.push({tabs, activa: tabs.includes(sl.activa) ? sl.activa : (tabs[0] ?? null)});
+    }
+  }
+  for (const id of Object.keys(MODULOS)) { // módulos que faltan: vuelven a su casa por defecto
+    if (visto.has(id)) continue;
+    const casa = ORILLAS.find(o => def[o].slots.some(sl => sl.tabs.includes(id)));
+    out[casa].slots[0].tabs.push(id);
+  }
+  // v20.7: el orden nuevo del cajón izquierdo se aplica una vez a lo ya guardado; después manda lo que arrastres.
+  if (!ls.get('lince.docks-orden')) {
+    const orden = def.izq.slots[0].tabs, puesto = id => orden.includes(id) ? orden.indexOf(id) : orden.length;
+    for (const sl of out.izq.slots) sl.tabs.sort((a, b) => puesto(a) - puesto(b));
+  }
+  return out;
+}
+const AG = crearAgentes({caja: $('agentes'), h, abrirModal, confirmar, avisar: t => avisoFlotante(t, true),
+  sesionActiva: () => activa?.id, visible: () => moduloVisible('agentes'), elegir: id => M.verSistema?.(id), antesDeLanzar: (id, si) => M.hijos?.reservar(id, si), alLanzar: animarLanzamiento,
+  alVerArchivados: () => AG.cargar()});
+// Lo que Lince dejó a medias al cerrarse: se ofrece reanudar o revertir en la pestaña Agentes.
+fetch('/api/sistemas').then(r => r.json()).then(({sistemas}) => {
+  const medias = sistemas.filter(x => x.fase === 'interrumpido');
+  if (medias.length) avisoFlotante(`Quedó a medias: ${medias.map(x => x.nombre).join(', ')}. Reanuda o revierte en la pestaña Agentes (Alt+6).`, true);
+}).catch(() => {});
+/** La creación de un director hijo, en la propia escena de Órbitas. En «Reducido», corte directo. */
+async function animarLanzamiento(id) {
+  if (!M.ok || M.lanzamiento) return;
+  await AG.cargar();
+  const listo = () => { M.hijos.nacerSistema(id); M.verSistema(id); };
+  if (reducir) { listo(); return; }
+  if (M.sector !== 'orbes') M.irASector('orbes');
+  const centro = M.hijos.centro(id);
+  const {crearLanzamiento} = await import('/lanzamiento.js');
+  if (!centro || M.lanzamiento) { listo(); return; }
+  M.vuelo = M.viaje = null; M.vista = {tipo: 'principal'};
+  M.enfocar(null);
+  M.lanzamiento = crearLanzamiento({THREE, camera: M.camara, controls: M.controles, lienzo: M.renderer.domElement, contenedor: $('mapa3d'), h,
+    escena: M.escena, destino: centro, alNacer: () => M.hijos.nacerSistema(id, {sinLuna: true}),
+    alTerminar: completo => {
+      M.lanzamiento = null;
+      M.hijos.nacerSistema(id);
+      M.hijos.mostrarLuna(id);
+      M.vista = {tipo: 'global'}; // desde donde quedó la cámara
+      if (completo) M.verSistema(id); else M.verSistema('principal');
+    }});
+  M.efectos.lanzamiento = (M.efectos.lanzamiento ?? 0) + 1;
+}
+let docks = cargarDocks();
+ls.set('lince.docks-orden', 1);
+/** Alt+1…6: Órbitas (sin pestaña propia), las cuatro constelaciones y el universo de agentes. */
+const SECTOR_TECLA = [['orbes', null], ['archivos', 'arch'], ['memoria', 'mem'], ['historial', 'hist'], ['mcp', 'mcp'], ['orbes', 'agentes']];
+const teclaDe = id => { const i = SECTOR_TECLA.findIndex(x => x[1] === id); return i < 0 ? '' : ` · Alt+${i + 1}`; };
+let inspVisible = false;
+const dockEl = o => $('dock-' + o);
+const guardarDocks = () => ls.set('lince.docks', docks);
+const visibles = sl => sl.tabs.filter(id => id !== 'insp' || inspVisible);
+const activaDe = sl => { const v = visibles(sl); return v.includes(sl.activa) ? sl.activa : (v[0] ?? null); };
+function moduloVisible(id) {
+  if (esSolo()) return false;
+  return ORILLAS.some(o => docks[o].abierto && docks[o].slots.some(sl => activaDe(sl) === id));
+}
+const tamEfectivo = o => esSolo() ? 0 : docks[o].abierto ? docks[o].tam : RAIL;
+function maxDock(o) {
+  const libre = o === 'abajo' ? innerHeight - BARRA - MIN_MAPA
+    : innerWidth - tamEfectivo(o === 'izq' ? 'der' : 'izq') - MIN_MAPA;
+  return Math.max(MIN_DOCK, libre);
+}
+const VAR = {izq: '--w-izq', der: '--w-der', abajo: '--h-abajo'};
+function aplicarTamanos() {
+  const app = $('app');
+  for (const o of ORILLAS) {
+    const d = docks[o];
+    app.style.setProperty(VAR[o], tamEfectivo(o) + 'px');
+    dockEl(o).style.setProperty('--tam', d.tam + 'px');
+    dockEl(o).classList.toggle('cerrado', !d.abierto);
+    const b = $('t-' + o); if (b) b.setAttribute('aria-pressed', String(d.abierto));
+  }
+}
+function alMostrar(id) { // carga perezosa al quedar a la vista
+  if (id === 'mcp') cargarMcp(); else if (id === 'arch') cargarArbol(); else if (id === 'camb') cargarCambios();
+  else if (id === 'bit') pintarBit(); else if (id === 'chat') { leyendoArriba = false; requestAnimationFrame(bajarChat); }
+  else if (id === 'prev') { cargarDev(); renderPreview(); cargarFrame(); }
+  else if (id === 'sis') renderSistema();
+  else if (id === 'hist') cargarHistorial();
+  else if (id === 'agentes') AG.cargar();
+}
+function alMostrarTodos() {
+  for (const id of Object.keys(MODULOS)) if (moduloVisible(id)) alMostrar(id);
+  sistemaDetalle(moduloVisible('sis')); // procesos y discos solo se leen con la pestaña a la vista
+}
+
+function icono(o) {
+  const svg = s('svg', {viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true'});
+  s('rect', {x: 1.5, y: 2.5, width: 13, height: 11, rx: 1.5, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3}, svg);
+  const r = {izq: [1.5, 2.5, 4.5, 11], der: [10, 2.5, 4.5, 11], abajo: [1.5, 9, 13, 4.5]}[o];
+  s('rect', {x: r[0], y: r[1], width: r[2], height: r[3], fill: 'currentColor', opacity: .8}, svg);
+  return svg;
+}
+function renderLenguetas() {
+  for (const o of ORILLAS) {
+    const b = dockEl(o).querySelector('.d-lengueta'), nombres = docks[o].slots.flatMap(visibles).map(id => MODULOS[id].nombre);
+    b.replaceChildren(icono(o), h('span', {class: 'nom', text: nombres.join(' · ') || 'vacío'}));
+    b.setAttribute('aria-label', `Mostrar cajón ${ORILLA_NOMBRE[o]}: ${nombres.join(', ')}`);
+  }
+}
+function compactar() { // si la ranura 0 queda sin pestañas, sube la 1
+  for (const o of ORILLAS) { const sl = docks[o].slots; if (!sl[0].tabs.length && sl[1].tabs.length) sl.reverse(); }
+}
+
+const ICONOS = {
+  mem: 'M3 2.5h8l2 2v9H3zM5.5 7h5M5.5 9.5h5', mcp: 'M6 2v3M10 2v3M4.5 5h7v3a3.5 3.5 0 0 1-7 0zM8 11.5V14',
+  arch: 'M2 4.5h4l1.5 1.5H14v7H2z', camb: 'M5 3v7.5M5 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM11 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM11 6v1.5a3 3 0 0 1-3 3H5',
+  hist: 'M3.5 5.5A5 5 0 1 1 3 9M3.5 2.5v3h3M8 5.5V8l2 1.5',
+  agentes: 'M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4M3 11.2c-1-1.7.8-4.4 4-6.2s6.4-2 7.4-.4-.8 4.4-4 6.2-6.4 2-7.4.4',
+  chat: 'M2.5 3h11v7.5H7L4 13.5v-3H2.5z', insp: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5l3 3', bit: 'M2 4h12M2 8h8M2 12h11', prev: 'M2 3h12v8H2zM6 13.5h4M8 11v2.5', sis: 'M2 12h2.5l2-6 3 8 2-5H14',
+};
+function iconoModulo(id) {
+  const svg = s('svg', {viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true', class: 'ic'});
+  s('path', {d: ICONOS[id], fill: 'none', stroke: 'currentColor', 'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'}, svg);
+  return svg;
+}
+/** Mueve un nodo conservando su estado (iframe, foco) con moveBefore; si el navegador no lo tiene, append. */
+function mover(padre, nodo) {
+  try { if (padre.moveBefore && nodo.isConnected && padre.isConnected) { padre.moveBefore(nodo, null); return; } } catch (e) { /* cae a append */ }
+  padre.append(nodo);
+}
+const mostrado = new Map(); // ranura -> módulo a la vista, para el fundido al cambiar de pestaña
+function renderDocks() {
+  compactar();
+  const alm = $('almacen');
+  for (const id of Object.keys(MODULOS)) mover(alm, $(MODULOS[id].cuerpo)); // todo al almacén y se reparte de nuevo
+  for (const o of ORILLAS) {
+    const d = docks[o], cont = dockEl(o).querySelector('.d-contenido');
+    cont.replaceChildren();
+    const llenos = d.slots.map(sl => visibles(sl).length > 0);
+    d.slots.forEach((sl, i) => {
+      if (!llenos[i]) return;
+      if (i === 1 && llenos[0]) cont.append(divisor(o));
+      const act = activaDe(sl), tabs = h('div', {class: 'd-tabs', role: 'tablist', 'aria-label': 'Pestañas del cajón ' + ORILLA_NOMBRE[o]});
+      for (const id of visibles(sl)) {
+        const nom = MODULOS[id].nombre;
+        const t = h('button', {class: 'd-tab', type: 'button', role: 'tab', 'aria-selected': String(id === act), 'aria-label': nom, title: nom + teclaDe(id) + ' · arrastra a otra orilla para moverla'},
+          iconoModulo(id), h('span', {class: 't', text: nom}));
+        t.addEventListener('pointerdown', ev => arrastrarTab(ev, id));
+        // Teclado y tecnologías de apoyo disparan click sin puntero (detail 0); el ratón real se resuelve en pointerup.
+        t.addEventListener('click', ev => { if (ev.detail === 0) mostrarModulo(id, {usuario: true}); });
+        tabs.append(t);
+      }
+      const cuerpo = h('div', {class: 'd-cuerpo'});
+      const slot = h('section', {class: 'd-slot', 'data-slot': String(i)}, tabs, cuerpo);
+      slot.style.flexGrow = llenos[0] && llenos[1] ? String(i === 0 ? d.div : 1 - d.div) : '1';
+      cont.append(slot);
+      if (act) mover(cuerpo, $(MODULOS[act].cuerpo)); // ya conectado: así moveBefore conserva el iframe sin recargarlo
+      if (act) {
+        const nodo = $(MODULOS[act].cuerpo), antes = mostrado.get(o + i);
+        nodo.classList.remove('funde');
+        if (antes && antes !== act) { void nodo.offsetWidth; nodo.classList.add('funde'); }
+        mostrado.set(o + i, act);
+      }
+    });
+    if (!llenos.some(Boolean)) cont.append(h('div', {class: 'd-vacio', text: 'Arrastra aquí una pestaña'}));
+  }
+  aplicarTamanos(); renderLenguetas();
+}
+function divisor(o) {
+  const dv = h('div', {class: 'd-div', role: 'separator', 'aria-orientation': o === 'abajo' ? 'vertical' : 'horizontal', 'aria-label': 'Ajustar reparto del cajón'});
+  dv.addEventListener('pointerdown', ev => gestoDivisor(o, dv, ev));
+  return dv;
+}
+function mostrarModulo(id, opc = {}) {
+  if (id === 'insp') inspVisible = true;
+  const o = ORILLAS.find(x => docks[x].slots.some(sl => sl.tabs.includes(id)));
+  if (!o) return;
+  docks[o].abierto = true;
+  for (const sl of docks[o].slots) if (sl.tabs.includes(id)) sl.activa = id;
+  renderDocks(); guardarDocks(); alMostrarTodos();
+  // Solo por clic del usuario en una pestaña: vuela la cámara. Nunca desde lMostrar (se repite al redimensionar un cajón).
+  if (opc.usuario && M.ok) { if (id === 'arch') M.irASector('archivos'); else if (id === 'hist') M.irASector('historial'); else if (id === 'mem') M.irASector('memoria'); else if (id === 'mcp') M.irASector('mcp'); else if (id === 'agentes') M.verSistema('global'); else if (id === 'camb') M.irASector('orbes'); }
+}
+function ocultarInsp() {
+  inspVisible = false; renderDocks();
+}
+function alternarDock(o, v) {
+  const d = docks[o]; d.abierto = v ?? !d.abierto;
+  if (d.abierto && d.tam < MIN_DOCK) d.tam = defDocks()[o].tam;
+  aplicarTamanos(); guardarDocks(); if (d.abierto) setTimeout(alMostrarTodos, 240);
+}
+function restablecerDisposicion() {
+  ls.del('lince.docks'); docks = defDocks(); renderDocks(); alMostrarTodos();
+}
+
+/* ---- redimensionar desde el borde interior ---- */
+function gestoBorde(o, ev) {
+  ev.preventDefault();
+  const d = docks[o], app = $('app'), el = ev.currentTarget;
+  el.setPointerCapture(ev.pointerId); app.classList.add('arrastrando');
+  let crudo = d.tam;
+  const mover = e => {
+    crudo = o === 'izq' ? e.clientX : o === 'der' ? innerWidth - e.clientX : innerHeight - e.clientY;
+    const v = Math.max(0, Math.min(crudo, maxDock(o)));
+    app.style.setProperty(VAR[o], v + 'px'); dockEl(o).style.setProperty('--tam', Math.max(v, MIN_DOCK) + 'px');
+  };
+  let hecho = false;
+  const fin = () => {
+    if (hecho) return; hecho = true; // pointerup y lostpointercapture pueden llegar los dos
+    el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', fin); el.removeEventListener('pointercancel', fin); el.removeEventListener('lostpointercapture', fin);
+    app.classList.remove('arrastrando');
+    if (crudo < MIN_DOCK) d.abierto = false; else d.tam = Math.min(crudo, maxDock(o)); // por debajo del mínimo: se colapsa
+    aplicarTamanos(); guardarDocks(); alMostrarTodos();
+  };
+  el.addEventListener('pointermove', mover); el.addEventListener('pointerup', fin); el.addEventListener('pointercancel', fin); el.addEventListener('lostpointercapture', fin);
+}
+/* ---- reparto entre las dos ranuras de un cajón ---- */
+function gestoDivisor(o, dv, ev) {
+  ev.preventDefault(); dv.setPointerCapture(ev.pointerId);
+  const cont = dockEl(o).querySelector('.d-contenido'), d = docks[o];
+  const mover = e => {
+    const r = cont.getBoundingClientRect();
+    const f = o === 'abajo' ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+    d.div = Math.min(.85, Math.max(.15, f));
+    const slots = cont.querySelectorAll('.d-slot');
+    if (slots.length === 2) { slots[0].style.flexGrow = String(d.div); slots[1].style.flexGrow = String(1 - d.div); }
+  };
+  const fin = () => { dv.removeEventListener('pointermove', mover); dv.removeEventListener('pointerup', fin); dv.removeEventListener('pointercancel', fin); guardarDocks(); pintarBit(); };
+  dv.addEventListener('pointermove', mover); dv.addEventListener('pointerup', fin); dv.addEventListener('pointercancel', fin);
+}
+/* ---- arrastrar una pestaña a otra orilla ---- */
+function destinoEn(x, y) {
+  for (const o of ORILLAS) {
+    const el = dockEl(o), r = el.getBoundingClientRect();
+    if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+    const slots = [...el.querySelectorAll('.d-slot')];
+    if (el.classList.contains('cerrado') || !slots.length) return {o, i: 0, rect: r};
+    if (slots.length === 2) {
+      const k = slots.findIndex(sl => { const q = sl.getBoundingClientRect(); return x >= q.left && x <= q.right && y >= q.top && y <= q.bottom; });
+      const idx = Number(slots[Math.max(0, k)].dataset.slot);
+      return {o, i: idx, rect: slots[Math.max(0, k)].getBoundingClientRect()};
+    }
+    // un solo ranura ocupada: la mitad exterior de la otra mitad crea la segunda
+    const mitad = o === 'abajo' ? x > r.left + r.width / 2 : y > r.top + r.height / 2;
+    const hay = Number(slots[0].dataset.slot), i = mitad ? 1 - hay : hay;
+    const q = o === 'abajo' ? {left: mitad ? r.left + r.width / 2 : r.left, top: r.top, width: r.width / 2, height: r.height}
+      : {left: r.left, top: mitad ? r.top + r.height / 2 : r.top, width: r.width, height: r.height / 2};
+    return {o, i, rect: q};
+  }
+  return null;
+}
+function zonaDrop(dest) {
+  const z = $('drop-zona');
+  if (!dest) { z.style.display = 'none'; return; }
+  const r = dest.rect; Object.assign(z.style, {display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px'});
+}
+function moverModulo(id, o, i) {
+  for (const x of ORILLAS) for (const sl of docks[x].slots) { sl.tabs = sl.tabs.filter(t => t !== id); if (sl.activa === id) sl.activa = null; }
+  const sl = docks[o].slots[i]; sl.tabs.push(id); sl.activa = id; docks[o].abierto = true;
+  renderDocks(); guardarDocks(); alMostrarTodos();
+}
+function arrastrarTab(ev, id) {
+  if (ev.button !== 0) return;
+  const x0 = ev.clientX, y0 = ev.clientY, el = ev.currentTarget;
+  let arrastrando = false, ghost = null, dest = null;
+  el.setPointerCapture(ev.pointerId);
+  const mover = e => {
+    if (!arrastrando && Math.hypot(e.clientX - x0, e.clientY - y0) > 6) {
+      arrastrando = true; ghost = h('div', {class: 'ghost-tab', text: MODULOS[id].nombre}); document.body.append(ghost); document.body.classList.add('arrastrando-tab');
+    }
+    if (!arrastrando) return;
+    ghost.style.left = e.clientX + 12 + 'px'; ghost.style.top = e.clientY + 10 + 'px';
+    dest = esSolo() ? null : destinoEn(e.clientX, e.clientY); zonaDrop(dest);
+  };
+  const fin = () => {
+    el.removeEventListener('pointermove', mover); el.removeEventListener('pointerup', fin); el.removeEventListener('pointercancel', cancelar);
+    ghost?.remove(); document.body.classList.remove('arrastrando-tab'); zonaDrop(null);
+    if (!arrastrando) mostrarModulo(id, {usuario: true}); else if (dest) moverModulo(id, dest.o, dest.i);
+  };
+  const cancelar = () => { dest = null; fin(); };
+  el.addEventListener('pointermove', mover); el.addEventListener('pointerup', fin); el.addEventListener('pointercancel', cancelar);
+}
+
+function iniciarDocks() {
+  for (const o of ORILLAS) {
+    const el = dockEl(o), borde = el.querySelector('.d-borde'), leng = el.querySelector('.d-lengueta');
+    borde.addEventListener('pointerdown', ev => gestoBorde(o, ev));
+    borde.addEventListener('dblclick', () => alternarDock(o, false));
+    borde.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') alternarDock(o, false);
+      const delta = {izq: {ArrowRight: 20, ArrowLeft: -20}, der: {ArrowLeft: 20, ArrowRight: -20}, abajo: {ArrowUp: 20, ArrowDown: -20}}[o][ev.key];
+      if (delta) { docks[o].tam = Math.min(maxDock(o), Math.max(MIN_DOCK, docks[o].tam + delta)); aplicarTamanos(); guardarDocks(); }
+    });
+    leng.addEventListener('click', () => alternarDock(o, true));
+    leng.addEventListener('dblclick', () => alternarDock(o, true));
+    $('t-' + o).addEventListener('click', () => alternarDock(o));
+  }
+  renderDocks();
+  addEventListener('resize', () => {
+    for (const o of ORILLAS) if (docks[o].tam > maxDock(o)) docks[o].tam = maxDock(o);
+    aplicarTamanos();
+  });
+}
+
+
+/* ---------- modo solo 3D ---------- */
+function setSolo(v) {
+  document.body.classList.toggle('solo', v);
+  $('volver3d').hidden = !v;
+  ls.set('lince.solo', v);
+  aplicarTamanos(); sistemaDetalle(moduloVisible('sis'));
+  if (v) { cerrarMenu(); document.activeElement?.blur?.(); } else setTimeout(alMostrarTodos, 240);
+}
+const esSolo = () => document.body.classList.contains('solo');
+
+/* =====================================================================
+   MAPA 3D (Three.js local, en ui/vendor; si no carga, el resto de la UI sigue)
+   ===================================================================== */
+// `efectos`: cuántas veces se lanzó cada animación del mapa (v13). Los tests E2E lo leen; con «Reducido» no sube nunca.
+// Constelaciones (Archivos, Memoria, Historial y Herramientas): se crean con el mapa 3D; no reservan buffers hasta entrar.
+let CONST = null, MEMO = null, EPIS = null, HERR = null;
+const constelaciones = () => [CONST, MEMO, EPIS, HERR].filter(Boolean);
+const constelacionDe = sector => ({archivos: CONST, memoria: MEMO, historial: EPIS, mcp: HERR})[sector] ?? null;
+const M = { ok: false, nodos: new Map(), pulsos: [], foco: null, tocando: false, t: 0, transicion: 0, retTs: 0, vel: 1, autoRot: true, alerta: false,
+  efectos: {estela: 0, chispas: 0, temblor: 0, pensando: 0, escribe: 0, ondaArch: 0, vuelo: 0, lengueta: 0, nace: 0, barrido: 0, foto: 0, confeti: 0, odometro: 0},
+  cuotas: new Map(), // agente → fracción de su cuota usada (0..1), para adelgazar el halo
+  trabajo: new Map(), // agente → trabajo de hoy entre sus hermanos (0..1): tamaño de su planeta (v27)
+  restante: null, eclipses: new Map() }; // cuota que le queda al director y agentes frenados (v25)
+let THREE, OrbitControls, CSS2DRenderer, CSS2DObject;
+/** El interruptor único de los efectos de v27: la barra de calidad de Configuración (1 = lo más barato apagado). */
+M.calidadEscena = () => PREFS?.apariencia.constelacion_calidad ?? 3;
+
+function glowTextura() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.25, 'rgba(255,255,255,.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+function miraTextura() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'); g.strokeStyle = '#E59A38'; g.lineWidth = 6;
+  for (const [sx, sy] of [[0, 0], [1, 0], [0, 1], [1, 1]]) {
+    const x = sx ? 118 : 10, y = sy ? 118 : 10, dx = sx ? -34 : 34, dy = sy ? -34 : 34;
+    g.beginPath(); g.moveTo(x + dx, y); g.lineTo(x, y); g.lineTo(x, y + dy); g.stroke();
+  }
+  return new THREE.CanvasTexture(c);
+}
+
+function aroTextura() {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'); g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 58, 0, 6.2832); g.stroke();
+  return new THREE.CanvasTexture(c);
+}
+
+/** Modo cine: botón y atajo. Cualquier toque en el mapa, rueda o tecla lo detiene. */
+function alternarCine() {
+  if (!M.ok || !M.cine) return;
+  if (M.cine.activo()) { M.cine.parar(); return; }
+  $('btn-cine').setAttribute('aria-pressed', 'true'); M.cine.iniciar();
+}
+$('btn-cine').addEventListener('click', alternarCine);
+$('mapa3d').addEventListener('pointerdown', () => M.cine?.parar(), true);
+document.addEventListener('keydown', e => { if (M.cine?.activo() && !['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) && comboDe(e) !== ATAJOS.cine) M.cine.parar(); }, true);
+async function iniciar3D() {
+  const cont = $('mapa3d');
+  THREE = await import('three');
+  ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js'));
+  ({ CSS2DRenderer, CSS2DObject } = await import('three/addons/renderers/CSS2DRenderer.js'));
+  const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true});
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  cont.append(renderer.domElement);
+  const labelR = new CSS2DRenderer(); labelR.domElement.className = 'labels3d'; cont.append(labelR.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, 1, 1, 9000); // far 9000: las constelaciones (v19) están a 1450 u por encima de las órbitas
+  camera.position.set(0, 430, 640);
+  const controls = new OrbitControls(camera, renderer.domElement);
+  Object.assign(controls, {enableDamping: true, dampingFactor: .06, enablePan: false, minDistance: 80, maxDistance: 1100,
+                           autoRotate: !reducir, autoRotateSpeed: .6});
+  M.controles = controls; // para los tests E2E: ¿autorrota?
+  controls.addEventListener('start', () => { M.cine?.parar(); M.tocando = true; clearTimeout(M.tt); if (M.vuelo) { M.vuelo = null; aterrizarSector(M.sector, false); } if (M.viaje) { M.viaje = null; limites(); } }); // arrastrar durante un vuelo cede el control al usuario
+  controls.addEventListener('end', () => { M.tt = setTimeout(() => { M.tocando = false; }, 4000); });
+
+  scene.add(new THREE.AmbientLight(0xffffff, 1.1));
+  const sol = new THREE.DirectionalLight(0xffffff, 1.6); sol.position.set(150, 250, 200); scene.add(sol);
+
+  const glow = glowTextura();
+  const halo = (color, escala, op) => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: glow, color, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false}));
+    sp.scale.setScalar(escala); return sp;
+  };
+
+  // fondo: polvo de estrellas y retícula polar
+  const n = Math.round(700 * (PREFS?.apariencia.densidad_estrellas ?? 1)), pts = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const r = 650 + Math.random() * 500, a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1);
+    pts.set([r * Math.sin(b) * Math.cos(a), r * Math.cos(b), r * Math.sin(b) * Math.sin(a)], i * 3);
+  }
+  const estrellasG = new THREE.BufferGeometry(); estrellasG.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+  const fondo = new THREE.Points(estrellasG, new THREE.PointsMaterial({color: 0x8E999C, size: 1.6, sizeAttenuation: false, transparent: true, opacity: .55})); scene.add(fondo);
+  // Cielo real (v27): panorámica de la Vía Láctea muy difuminada, siempre centrada en la cámara. Solo de calidad media para arriba.
+  const cieloTex = new THREE.TextureLoader().load('/assets/espacio/cielo.webp'); cieloTex.colorSpace = THREE.SRGBColorSpace;
+  const cielo = new THREE.Mesh(new THREE.SphereGeometry(8000, 40, 20), new THREE.MeshBasicMaterial({map: cieloTex, side: THREE.BackSide, transparent: true, opacity: .6, depthWrite: false, depthTest: false, fog: false}));
+  cielo.renderOrder = -10; cielo.frustumCulled = false; scene.add(cielo);
+  M.cielo = cielo;
+  const polar = new THREE.PolarGridHelper(380, 16, 6, 96, 0x273033, 0x273033);
+  polar.position.y = -140; polar.material.transparent = true; polar.material.opacity = .4; scene.add(polar);
+
+  // etiqueta de nodo
+  const dir = cfg.porId.get(cfg.director);
+  const etiqueta = (a, esDir) => {
+    const x = esDir ? dir : a;
+    const b = h('button', {class: 'nodo3d' + (esDir ? ' dir' : ''), id: 'nb-' + x.id, type: 'button'},
+      h('span', {class: 'nn', text: x.nombre}), h('span', {class: 'nm', text: x.modelo}), h('span', {class: 'ne', text: 'descansando'})); // nombre, modelo y estado; sin cuenta (pedido del usuario)
+    b.style.setProperty('--c', colorOk(x.color));
+    b.addEventListener('click', () => S.sel === x.id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(x.id));
+    if (!esDir) b.addEventListener('contextmenu', ev => { ev.preventDefault(); menuOrbe(x.id, ev.clientX, ev.clientY); });
+    return b;
+  };
+  const D_REF = camera.position.length();
+  const aroTex = aroTextura();
+  // El sistema del Director principal (los apagados también orbitan: quedan atenuados, no desaparecen). Los hijos usan lo mismo.
+  const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => mota(...a), reducir: () => reducir, D_REF};
+  // Tareas en cola como rocas de un cinturón exterior (v27): una sola malla instanciada para toda la escena.
+  base.asteroides = M.asteroides = crearAsteroides({THREE, padre: scene, max: 40, reducir: () => reducir});
+  const principal = crearSistemaSolar(base, {padre: scene, centro: new THREE.Vector3(), id: cfg.director, color: 0xE59A38, etiqueta,
+    agentes: cfg.agentes.filter(a => a.id !== cfg.director).map(a => ({...a, color: colorOk(a.color)}))});
+  M.nucleo = principal.nucleo; M.nodos = principal.nodos; M.pulsos = principal.pulsos; M.principal = principal;
+  // Los directores hijos viven en esta misma escena, en un anillo amplio alrededor.
+  const modeloDe = id => cfg.modelos.find(m => m.id === id);
+  const hijos = crearHijos({...base, scene, elegir: id => M.verSistema(id), colorModelo: id => modeloDe(id)?.color ? colorOk(modeloDe(id).color) : null,
+    nombreModelo: id => modeloDe(id)?.etiqueta || modeloDe(id)?.nombre || id, verArchivados: () => AG.verArchivados()});
+  M.hijos = hijos;
+
+  // mira de bloqueo
+  const mira = new THREE.Sprite(new THREE.SpriteMaterial({map: miraTextura(), transparent: true, depthTest: false, opacity: 0}));
+  mira.scale.setScalar(40); mira.renderOrder = 10; scene.add(mira);
+
+  const colores = {ambar: new THREE.Color(AMBAR), berm: new THREE.Color(BERM)};
+  const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), cero = new THREE.Vector3();
+
+  // ---- motas: una sola nube de puntos reutilizable para la estela de las órdenes y las chispas del fin de tarea ----
+  // Anillo fijo: nada se crea ni se libera por cuadro. Cada mota se apaga bajando su color hacia negro (mezcla aditiva).
+  const NP = 512, mPos = new Float32Array(NP * 3), mCol = new Float32Array(NP * 3), mBase = new Float32Array(NP * 3), mVel = new Float32Array(NP * 3);
+  const mT0 = new Float32Array(NP).fill(-9), mVida = new Float32Array(NP).fill(1);
+  const mGeo = new THREE.BufferGeometry();
+  mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3).setUsage(THREE.DynamicDrawUsage));
+  mGeo.setAttribute('color', new THREE.BufferAttribute(mCol, 3).setUsage(THREE.DynamicDrawUsage));
+  // Suma luz sin tocar el alfa del lienzo (que es transparente): con AdditiveBlending la mota que se apaga quedaba como punto negro.
+  const nube = new THREE.Points(mGeo, new THREE.PointsMaterial({size: 3.4, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor}));
+  nube.frustumCulled = false; scene.add(nube);
+  let mSig = 0, mVivas = 0;
+  const mota = (x, y, z, vx, vy, vz, c, vida) => {
+    const i = mSig, j = i * 3; mSig = (i + 1) % NP;
+    mPos[j] = x; mPos[j + 1] = y; mPos[j + 2] = z; mVel[j] = vx; mVel[j + 1] = vy; mVel[j + 2] = vz;
+    mBase[j] = c.r; mBase[j + 1] = c.g; mBase[j + 2] = c.b; mT0[i] = M.t; mVida[i] = vida;
+  };
+  const motasAlDia = (t, dt) => {
+    const antes = mVivas; mVivas = 0;
+    for (let i = 0; i < NP; i++) {
+      const k = (t - mT0[i]) / mVida[i], j = i * 3;
+      if (k >= 1) { if (mCol[j] || mCol[j + 1] || mCol[j + 2]) mCol[j] = mCol[j + 1] = mCol[j + 2] = 0; continue; }
+      mVivas++;
+      const f = (1 - k) * (1 - k), fr = 1 - Math.min(1, 2.2 * dt); // frena un poco: las chispas se abren y se quedan
+      mVel[j] *= fr; mVel[j + 1] *= fr; mVel[j + 2] *= fr;
+      mPos[j] += mVel[j] * dt; mPos[j + 1] += mVel[j + 1] * dt; mPos[j + 2] += mVel[j + 2] * dt;
+      mCol[j] = mBase[j] * f; mCol[j + 1] = mBase[j + 1] * f; mCol[j + 2] = mBase[j + 2] * f;
+    }
+    if (mVivas || antes) { mGeo.attributes.position.needsUpdate = true; mGeo.attributes.color.needsUpdate = true; }
+  };
+  M.pulso = (id, color, reversa, etiqueta = '', falla = false) => principal.pulso(id, color, reversa, etiqueta, falla);
+  M.limpiarPulsos = () => {
+    principal.limpiar();
+    mT0.fill(-9); mCol.fill(0); mGeo.attributes.color.needsUpdate = true; // sin chispas ni estelas de otra pestaña
+  };
+  M.escribe = id => principal.escribe(id);
+  M.archivo = (id, ruta) => principal.archivo(id, recortar(ruta.split('/').pop(), 26));
+  M.nacer = id => principal.nacer(id);
+  M.barrido = (id, de, a) => principal.barrido(id, de, a);
+  /** Posición en pantalla (px de la ventana) de un orbe, o null si no se ve (detrás de la cámara o fuera del mapa). */
+  M.pantalla = id => {
+    const o = id === cfg.director ? M.nucleo : M.nodos.get(id); if (!o) return null;
+    o.mesh.getWorldPosition(v1); v1.project(camera);
+    if (v1.z > 1 || Math.abs(v1.x) > 1 || Math.abs(v1.y) > 1) return null;
+    const r = renderer.domElement.getBoundingClientRect();
+    return {x: r.left + (v1.x + 1) / 2 * r.width, y: r.top + (1 - v1.y) / 2 * r.height};
+  };
+  M.sombras = () => { // atenuar lo que no está en foco
+    const f = M.foco;
+    M.nodos.forEach(nd => {
+      const dim = f && f !== nd.id;
+      nd.mat.opacity = dim ? .35 : 1; nd.aro.material.opacity = dim ? .12 : .4;
+      nd.label.classList.toggle('dim', !!dim); nd.label.classList.toggle('sel', f === nd.id);
+    });
+    M.nucleo.label.classList.toggle('dim', !!f && f !== cfg.director);
+    M.nucleo.label.classList.toggle('sel', f === cfg.director);
+  };
+
+  // ---- interacción ----
+  const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let down = null;
+  const objetivos = () => [M.nucleo.mesh, ...[...M.nodos.values()].map(nd => nd.mesh), ...hijos.objetivos()];
+  const golpe = ev => {
+    if (M.sector !== 'orbes') return undefined; // arriba, los clics son de la constelación
+    const r = renderer.domElement.getBoundingClientRect();
+    ptr.set((ev.clientX - r.left) / r.width * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ptr, camera);
+    const hit = ray.intersectObjects(objetivos(), false)[0]?.object;
+    if (!hit) return undefined;
+    if (hit === M.nucleo.mesh) return cfg.director;
+    const mio = [...M.nodos.values()].find(nd => nd.mesh === hit)?.id;
+    if (mio) return mio;
+    const sistema = hijos.idDe(hit);
+    return sistema ? {sistema} : undefined; // un hijo: se viaja hasta él (nunca abre el inspector del principal)
+  };
+  renderer.domElement.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY, t: performance.now()}; });
+  renderer.domElement.addEventListener('pointerup', e => {
+    const d = down; down = null;
+    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || performance.now() - d.t > 500) return;
+    const id = golpe(e);
+    if (id?.sistema) M.verSistema(id.sistema);
+    else if (id) S.sel === id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(id);
+  });
+  renderer.domElement.addEventListener('pointermove', e => { if (!down) renderer.domElement.style.cursor = golpe(e) ? 'pointer' : 'grab'; });
+
+  // ---- tamaño: el mapa ocupa toda la ventana ----
+  const ajustar = () => {
+    const w = cont.clientWidth, hh = cont.clientHeight; if (!w || !hh) return;
+    renderer.setSize(w, hh); labelR.setSize(w, hh); camera.aspect = w / hh; camera.updateProjectionMatrix();
+  };
+  new ResizeObserver(ajustar).observe(cont); ajustar();
+
+  // ---- bucle ----
+  const reloj = new THREE.Clock(); let objetivoDist = 770;
+  // ---- sectores de cámara (v19): órbitas, y las constelaciones de Archivos e Historial más arriba ----
+  const SECTORES = {
+    orbes: {pos: [0, 430, 640], tgt: [0, 0, 0], pan: false, min: 80, max: 1100},
+    archivos: {pos: [-480, 2130, -530], tgt: [-480, 1450, -100], pan: true, min: 35, max: 2400},
+    historial: {pos: [960, 1860, 500], tgt: [960, 1450, -100], pan: true, min: 35, max: 2200},
+    memoria: {pos: [ORIGEN_MEMORIA[0], 3580, -530], tgt: ORIGEN_MEMORIA, pan: true, min: 35, max: 2400},
+    mcp: {pos: [ORIGEN_MCP[0], 1720, 440], tgt: ORIGEN_MCP, pan: true, min: 35, max: 2200},
+  };
+  M.sector = 'orbes'; M.vuelo = null; M.focoOrbe = null; M.SECTORES = SECTORES; M.camara = camera; M.renderer = renderer; M.escena = scene;
+  const aterrizarSector = (s, fijar = true) => {
+    const d = SECTORES[s];
+    Object.assign(controls, {minDistance: d.min, maxDistance: d.max, enablePan: d.pan});
+    if (fijar) { camera.position.set(...d.pos); controls.target.set(...d.tgt); }
+    if (s === 'orbes') {
+      M.vista = {tipo: 'principal'};
+      M.enfocar(M.focoOrbe); // el foco que tenía antes de subir
+    }
+    M.alCambiarSector?.(s);
+    if (s === 'orbes' && M.pendiente) { const p = M.pendiente; M.pendiente = null; M.verSistema(p); }
+  };
+  /* La vista dentro de las Órbitas: el principal, un hijo o todo junto. La escena es una sola: solo se mueve la cámara. */
+  M.vista = {tipo: 'principal'};
+  const D0 = Math.hypot(430, 640), RUMBO = new THREE.Vector3(0, 430, 640).normalize();
+  const centroDeVista = () => M.vista.tipo === 'hijo' ? hijos.centro(M.vista.id) ?? cero : M.vista.centro ?? cero;
+  const RUMBO_GLOBAL = new THREE.Vector3(0, .72, .69).normalize();
+  /** Mira y distancia para que la caja de TODOS los sistemas quepa en el mapa con un 15 % de margen. */
+  const encuadreGlobal = () => {
+    const lados = [[380, 0, 0], [-380, 0, 0], [0, 0, 380], [0, 0, -380], [0, 130, 0]];
+    const puntos = [cero, ...hijos.ids().map(i => hijos.centro(i))].flatMap(c => lados.map(l => new THREE.Vector3(...l).add(c)));
+    const centro = new THREE.Box3().setFromPoints(puntos).getCenter(new THREE.Vector3());
+    const der = new THREE.Vector3(0, 1, 0).cross(RUMBO_GLOBAL).normalize(), arr = RUMBO_GLOBAL.clone().cross(der);
+    const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect;
+    const mide = () => puntos.map(p => { const q = p.clone().sub(centro); return {x: q.dot(der), y: q.dot(arr), z: q.dot(RUMBO_GLOBAL)}; });
+    let dist = 0;
+    for (let vuelta = 0; vuelta < 3; vuelta++) {
+      const q = mide();
+      dist = Math.max(...q.map(p => p.z + Math.max(Math.abs(p.x) / (th * .85), Math.abs(p.y) / (tv * .85))));
+      // La perspectiva descentra la caja: se corrige la mira y se vuelve a medir.
+      const nx = q.map(p => p.x / ((dist - p.z) * th)), ny = q.map(p => p.y / ((dist - p.z) * tv));
+      if (vuelta < 2) centro.addScaledVector(der, (Math.min(...nx) + Math.max(...nx)) / 2 * th * dist).addScaledVector(arr, (Math.min(...ny) + Math.max(...ny)) / 2 * tv * dist);
+    }
+    return {centro, dist};
+  };
+  const limites = () => Object.assign(controls, M.vista.tipo === 'global' ? {minDistance: 400, maxDistance: 20000} : {minDistance: SECTORES.orbes.min, maxDistance: SECTORES.orbes.max});
+  M.verSistema = id => {
+    M.lanzamiento?.terminar(false);
+    if (M.sector !== 'orbes') { M.pendiente = id; M.irASector('orbes'); return; }
+    if (M.vuelo) { M.pendiente = id; return; }
+    let tipo = id === 'principal' || id === 'global' ? id : 'hijo';
+    let centro = tipo === 'hijo' ? hijos.centro(id) : cero;
+    if (!centro) return;
+    let dist = D0;
+    if (tipo === 'global') {
+      if (hijos.ids().length) ({centro, dist} = encuadreGlobal());
+      else { if (M.vista.tipo === 'principal') return; tipo = 'principal'; } // sin hijos, la cámara de siempre
+    }
+    if (tipo === 'principal' && M.vista.tipo === 'principal' && !M.viaje) return;
+    M.vista = {tipo, id: tipo === 'hijo' ? id : null, centro: tipo === 'global' ? centro : null};
+    if (M.foco && tipo !== 'principal') { M.foco = null; M.sombras(); }
+    M.transicion = -9;
+    const pos = centro.clone().addScaledVector(tipo === 'global' ? RUMBO_GLOBAL : RUMBO, dist);
+    M.efectos.viajes = (M.efectos.viajes ?? 0) + 1;
+    if (reducir) { M.viaje = null; limites(); camera.position.copy(pos); controls.target.copy(centro); return; }
+    Object.assign(controls, {minDistance: 1, maxDistance: 100000});
+    M.viaje = {t0: M.t, dur: 1.4, desde: {pos: camera.position.clone(), tgt: controls.target.clone()}, hasta: {pos, tgt: centro.clone()}};
+  };
+  // Modo cine (v27): la cámara recorre sola los sistemas (principal, los que trabajan, el resto); cualquier toque lo detiene.
+  M.cine = crearCine({
+    sitios: () => [{id: 'principal', trabajando: [...principal.nodos.values()].some(nd => nd.estado === 'pensando' || nd.estado === 'trabajando'), orden: 0},
+      ...hijos.ids().map((id, i) => ({id, trabajando: hijos.nodo(id)?.s.fase === 'corriendo', orden: i + 1}))],
+    volarA: id => new Promise(res => {
+      M.verSistema(id);
+      const t0 = performance.now(), f = () => ((!M.viaje && !M.vuelo) || performance.now() - t0 > 9000 ? res() : requestAnimationFrame(f));
+      requestAnimationFrame(() => requestAnimationFrame(f)); // el viaje arranca en el cuadro siguiente
+    }),
+    alTerminar: () => $('btn-cine').setAttribute('aria-pressed', 'false'),
+  });
+  const avanzarViaje = () => {
+    const v = M.viaje; if (!v) return;
+    const k = Math.min(1, (M.t - v.t0) / v.dur);
+    camera.position.lerpVectors(v.desde.pos, v.hasta.pos, ease(k));
+    controls.target.lerpVectors(v.desde.tgt, v.hasta.tgt, ease(Math.min(1, k * 1.25)));
+    if (k >= 1) { M.viaje = null; limites(); }
+  };
+  const ease = k => k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
+  /** Vuela (o salta, con «Reducido») a un sector. Solo lo llama una acción del usuario: nunca `alMostrar`, el SSE ni abrir un documento. */
+  M.irASector = (s, o = {}) => {
+    M.lanzamiento?.terminar(false); // cambiar de vista corta la animación
+    const d = SECTORES[s]; if (!d || (s === M.sector && !M.vuelo && !o.forzar)) return;
+    const antes = M.sector;
+    if (antes === 'orbes') M.focoOrbe = M.foco;
+    M.sector = s; M.efectos.sectores = (M.efectos.sectores ?? 0) + 1;
+    M.alCambiarSector?.(s, true);
+    if (reducir) { M.vuelo = null; aterrizarSector(s); return; }
+    Object.assign(controls, {minDistance: 1, maxDistance: 100000}); // sin límites mientras vuela
+    M.vuelo = {t0: M.t, dur: .9, s, arco: antes === 'orbes' ? 1 : .3, desde: {pos: camera.position.clone(), tgt: controls.target.clone()},
+      hasta: {pos: new THREE.Vector3(...d.pos), tgt: new THREE.Vector3(...d.tgt)}};
+  };
+  const avanzarVuelo = () => {
+    const v = M.vuelo; if (!v) return;
+    const k = Math.min(1, (M.t - v.t0) / v.dur), kp = ease(k), kt = ease(Math.min(1, k * 1.3)); // la mira se adelanta: primero mira hacia arriba
+    camera.position.lerpVectors(v.desde.pos, v.hasta.pos, kp);
+    controls.target.lerpVectors(v.desde.tgt, v.hasta.tgt, kt); controls.target.y += Math.sin(Math.PI * k) * 90 * v.arco;
+    if (k >= 1) { M.vuelo = null; aterrizarSector(v.s); }
+  };
+  M.enfocar = id => {
+    if (M.sector !== 'orbes' || M.vuelo) { M.focoOrbe = id; return; } // fuera de las órbitas, abrir o cerrar algo no mueve la cámara
+    if (id && M.vista.tipo !== 'principal') M.verSistema('principal'); // inspeccionar a un agente tuyo te trae de vuelta
+    M.foco = id; M.transicion = M.t; M.retTs = M.t; M.sombras(); objetivoDist = id ? (id === cfg.director ? 150 : 130) : 770;
+  };
+  let ultimoCuadro = 0, cuadros = 0, ventana = performance.now();
+  renderer.setAnimationLoop(() => {
+    if (document.hidden) return;
+    const ahora = performance.now();
+    if (M.topeFps && ahora - ultimoCuadro < 1000 / M.topeFps - 5) return; // calidad baja: menos cuadros en la constelación
+    ultimoCuadro = ahora; cuadros++;
+    if (ahora - ventana >= 1000) { // si la ventana estuvo oculta, esa medida no cuenta
+      if (ahora - ventana < 2500) { M.fps = cuadros * 1000 / (ahora - ventana); if (M.sector !== 'orbes' && !M.vuelo) vigilarFps(M.fps); }
+      cuadros = 0; ventana = ahora;
+    }
+    const dt = Math.min(reloj.getDelta(), .1); M.t += dt; const t = M.t;
+    const W = cont.clientWidth, H = cont.clientHeight;
+    principal.cuadro(t, dt, {vel: M.vel, foco: M.foco, cuota: id => M.cuotas.get(id) ?? 0, trabajo: id => M.trabajo.get(id) ?? 0, atenuado, restante: M.restante, eclipse: eclipseDe, piensa: S.est.get(cfg.director) === 'pensando', ancho: W, alto: H, detalle: true});
+    hijos.cuadro(t, dt, {vel: M.vel, ancho: W, alto: H});
+    // Rocas: lo que espera turno en el principal (mensajes en cola y puestos esperando). Con calidad 1 no hay.
+    const enCola = (S.cola?.length ?? 0) + [...principal.nodos.values()].filter(nd => nd.estado === 'esperando').length;
+    M.asteroides.fijar('principal', {centro: cero, n: M.calidadEscena() >= 2 ? enCola : 0, color: 0xE59A38, radio: 350});
+    M.asteroides.cuadro(t, dt);
+    motasAlDia(t, dt);
+    avanzarVuelo();
+    for (const c of constelaciones()) c.cuadro(t);
+    avanzarViaje();
+    M.lanzamiento?.cuadro(ahora);
+    if (M.vista.tipo === 'hijo' && !hijos.centro(M.vista.id)) M.verSistema('principal');
+    const enOrbes = M.sector === 'orbes' && !M.vuelo && !M.viaje && !M.lanzamiento;
+    const foco = enOrbes ? M.foco : null, fp = foco ? principal.posMundo(foco, v2) : centroDeVista(); // mira + cámara
+    if (foco) { mira.position.copy(fp); const c = Math.min(1, (t - M.retTs) / .35); mira.scale.setScalar(40 * (1 + .7 * (1 - c * c))); mira.material.opacity = c; }
+    else mira.material.opacity = 0;
+    if (enOrbes) {
+      controls.target.lerp(fp, reducir ? 1 : .07);
+      if (t - M.transicion < 1.4) {
+        v1.copy(camera.position).sub(controls.target);
+        v1.setLength(v1.length() + (objetivoDist - v1.length()) * .06);
+        camera.position.copy(controls.target).add(v1);
+      }
+    }
+    controls.autoRotate = enOrbes && !reducir && M.autoRot && !M.tocando && !foco && M.vista.tipo !== 'global'; // girando se saldrían del encuadre
+    cont.classList.toggle('global', M.vista.tipo === 'global' && M.sector === 'orbes' && !M.lanzamiento);
+    const alejada = Math.min(1, Math.max(0, (camera.position.distanceTo(controls.target) - 1200) / 1200));
+    // el polvo de estrellas acompaña a la cámara solo lejos de las órbitas (arriba hay paralaje; en las órbitas queda como siempre)
+    // …y desde la vista global envuelve a la cámara (visto desde fuera sería una nube).
+    cielo.position.copy(camera.position); cielo.visible = M.calidadEscena() >= 3;
+    fondo.position.copy(controls.target).multiplyScalar(.85 * Math.min(1, Math.max(0, (controls.target.length() - 400) / 200))).lerp(camera.position, alejada);
+    // alerta del sistema: el halo del director vira apenas hacia bermellón
+    M.nucleo.halo.material.color.lerp(M.alerta ? colores.berm : colores.ambar, .04);
+    if (!M.lanzamiento) controls.update(); // durante el lanzamiento la cámara la lleva él (y el ratón)
+    renderer.render(scene, camera); labelR.render(scene, camera);
+  });
+  // Agentes que esta ventana nunca había visto (uno recién añadido en la configuración) nacen del núcleo. La primera vez, solo se anotan.
+  const vistos = ls.get('lince.agentes-vistos'), ids = [...M.nodos.keys()];
+  if (Array.isArray(vistos)) for (const id of ids) if (!vistos.includes(id)) M.nacer(id);
+  ls.set('lince.agentes-vistos', [...new Set([...(Array.isArray(vistos) ? vistos : []), ...ids])]);
+  M.ok = true;
+  const base3d = {THREE, CSS2DObject, scene, camera, renderer, controls, M, h, contenedor: cont, reducir: () => reducir,
+    prefs: () => ({calidad: PREFS?.apariencia.constelacion_calidad ?? 3, max: PREFS?.apariencia.constelacion_max_nodos ?? 0, girar: PREFS?.apariencia.constelacion_girar ?? true})};
+  CONST = crearArchivos({...base3d, sesion: () => activa?.id, tocadosHoy, puedeEnlazar: () => true, alElegir: mostrarEnArbol, leer: abrirNota, adjuntar: adjuntarRuta, accionesNota: botonHistorial});
+  MEMO = crearArchivos({...base3d, sector: 'memoria', origen: ORIGEN_MEMORIA, paleta: PALETA_MEMORIA, piel: [.82, .6, .45], sesion: () => activa?.id,
+    url: ses => `/api/sesiones/${ses}/constelacion/memoria`,
+    leer: (ruta, nom) => abrirDoc(nom, ruta), leerTexto: (titulo, texto) => mostrarDoc('texto', titulo, '', Promise.resolve(texto)), adjuntar: adjuntarRuta,
+    irAConversacion: id => alLlegar('historial', () => EPIS.enfocarConversacion(id)),
+    irAArchivo: nom => alLlegar('archivos', () => { if (!CONST.buscarTexto(nom.split(/[\\/]/).pop())) avisoFlotante(`«${nom}» no está en el cerebro de Archivos.`); })});
+  EPIS = crearHistorial({...base3d, abrirConversacion, exportar, verArchivos});
+  HERR = crearHerramientas({...base3d, nombreAgente: nombre, colorAgente: id => colorOk(cfg.porId.get(id)?.color)});
+  AG.alCambiar(lista => {
+    hijos.actualizar(lista);
+    // Los hijos están lejos: solo entonces hace falta ver más allá.
+    const far = hijos.ids().length ? 20000 : 9000;
+    if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); }
+  });
+  AG.cargar();
+  // La resolución y el tope de cuadros de la calidad solo rigen en la constelación: las órbitas quedan como siempre.
+  M.aplicarConstelacion = () => {
+    const {calidad, max} = base3d.prefs(), enConstelacion = M.sector !== 'orbes', c = calidadDe(calidad);
+    const ratio = enConstelacion ? c.pixel(devicePixelRatio) : Math.min(devicePixelRatio, 2);
+    if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
+    M.topeFps = enConstelacion ? c.fps : 0;
+    for (const c of constelaciones()) c.calidad(calidad);
+    CONST.maximo(max);
+  };
+  let apagados = [];
+  M.alCambiarSector = (s, empezando) => {
+    M.aplicarConstelacion();
+    for (const c of constelaciones()) c.sector(s, !!empezando);
+    if (s === 'archivos' && !empezando && !localStorage.getItem('lince.tip-archivos')) { // una sola vez
+      localStorage.setItem('lince.tip-archivos', '1');
+      avisoFlotante('Archivos: tu memoria en 3D · Ctrl+F para buscar · ▸ más controles · Alt+1…6 cambia de vista.');
+    }
+    if (s === 'orbes' || !empezando) { // arriba, nada de las órbitas se dibuja ni se etiqueta (sus enlaces no se recortan solos)
+      const abajo = s === 'orbes';
+      labelR.domElement.classList.toggle('fuera', !abajo);
+      for (const o of apagados) o.visible = true;
+      // Desde la constelación se mira hacia abajo: sin esto se verían las órbitas, la rejilla y sus orbes al fondo.
+      apagados = abajo ? [] : scene.children.filter(o => o.visible && !o.isLight && ![fondo, cielo, ...constelaciones().map(c => c.grupo)].includes(o));
+      for (const o of apagados) o.visible = false;
+    }
+  };
+  // Dos cuadros: el primero ya está en pantalla; entonces el 3D entra y el provisional sale, cruzándose.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    cont.classList.add('listo'); $('previo3d').classList.add('fuera');
+    setTimeout(() => $('previo3d').remove(), 450);
+    window.__carga?.listo('mapa');
+    cargarTrabajo(true);
+  }));
+}
+
+/* Sin WebGL (o si el 3D falla) queda el provisional, con los agentes en órbita plana y clicables. */
+function mapa2D() {
+  const cont = $('mapa3d');
+  cont.querySelectorAll('canvas, .labels3d').forEach(x => x.remove());
+  const ul = $('orbita2d'), otros = cfg.agentes.filter(a => a.id !== cfg.director);
+  const boton = (a, x, y) => {
+    const b = h('button', {type: 'button', class: 'nodo2d' + (a.activo ? '' : ' apagado'), 'data-id': a.id, title: 'Abrir el inspector', onclick: () => abrirInspector(a.id), oncontextmenu: ev => { ev.preventDefault(); menuOrbe(a.id, ev.clientX, ev.clientY); }},
+      h('strong', {text: a.nombre}), h('span', {text: a.activo ? 'descansando' : 'apagado'}));
+    b.style.setProperty('--c', colorOk(a.color));
+    const li = h('li', {}, b); li.style.left = x + '%'; li.style.top = y + '%';
+    return li;
+  };
+  const dir = cfg.porId.get(cfg.director);
+  ul.replaceChildren(...(dir ? [boton(dir, 50, 50)] : []), ...otros.map((a, i) => {
+    const q = i / otros.length * 6.2832 - 1.5708;
+    return boton(a, 50 + 36 * Math.cos(q), 50 + 34 * Math.sin(q));
+  }));
+  ul.hidden = false;
+  cont.append(h('p', {class: 'sin3d', text: 'Sin mapa 3D: el chat, la bitácora y los cajones funcionan igual.'}));
+  // Los sistemas hijos, en fila bajo el principal; el detalle está en la pestaña Agentes.
+  fetch('/api/sistemas').then(r => r.json()).then(({sistemas}) => {
+    cont.querySelector('.hijos2d')?.remove();
+    const vivos = sistemas.filter(s => s.fase !== 'archivado');
+    if (vivos.length) cont.append(h('div', {class: 'hijos2d'}, ...vivos.map(s => h('button', {type: 'button', class: 'btn peq', title: s.equipo.map(e => e.nombre).join(', '),
+      text: `${s.nombre} · ${s.equipo.length} agente(s)`, onclick: () => mostrarModulo('agentes', {usuario: true})}))));
+  }).catch(() => {});
+  window.__carga?.listo('mapa');
+}
+
+/* Diagnóstico de las CLIs: «sin CLI» en el orbe de la que no se encuentra. */
+const DIAG = new Map();
+async function cargarDiag() {
+  try {
+    const l = await (await fetch('/api/diagnostico')).json();
+    DIAG.clear(); for (const d of l) DIAG.set(d.id, d);
+    if (M.ok) repintarNodos();
+  } catch { /* sin servidor: ya lo dice el indicador de conexión */ }
+}
+/** Los agentes que no son Claude no se pueden restringir por ruta. */
+const puedeVerLince = a => !a.claude && a.id !== cfg.director;
+function directorEfectivo() {
+  const base = cfg.porId.get(cfg.director);
+  const ovId = activa?.directorModelo ?? null;
+  if (ovId) {
+    const m = cfg.modelos.find(x => x.id === ovId);
+    if (m) return {modeloId: m.id, modelo: m.etiqueta || m.nombre, nombreCorto: m.nombre, color: m.color || base?.color || AMBAR, override: true, proveedor: m.proveedor};
+  }
+  const gId = cfg.directorModelo ?? base?.modelo_id ?? null;
+  const gm = gId ? cfg.modelos.find(x => x.id === gId) : null;
+  return {modeloId: gId, modelo: base?.modelo || gm?.etiqueta || 'Director', nombreCorto: gm?.nombre || base?.modelo || 'Director', color: base?.color || gm?.color || AMBAR, override: false, proveedor: base?.proveedor ?? gm?.proveedor};
+}
+function pintarNodo(id) {
+  const n = id === cfg.director ? M.nucleo : M.nodos.get(id);
+  if (!M.ok || !n) return;
+  const e = S.est.get(id) ?? 'inactivo', a = cfg.porId.get(id);
+  if (!a) return;
+  const apagado = id !== cfg.director && !a.activo;
+  const [texto, clave] = apagado ? ['apagado', 'apagado'] : msgEstado(e);
+  n.apagado = apagado; n.label.classList.toggle('apagado', apagado);
+  const dirEf = id === cfg.director ? directorEfectivo() : null;
+  const modeloTxt = dirEf ? dirEf.modelo : a.modelo;
+  const colorTxt = colorOk(dirEf ? dirEf.color : a.color);
+  if (id !== cfg.director) n.estado = e;
+  else {
+    n.mesh.material.color.set(colorTxt);
+    for (const j of n.jaulas) j.material.color.set(colorTxt);
+  }
+  n.label.dataset.e = clave;
+  n.label.style.setProperty('--c', colorTxt);
+  const nn = n.label.querySelector('.nn'), nm = n.label.querySelector('.nm');
+  if (nn) nn.textContent = a.nombre;
+  if (nm) nm.textContent = modeloTxt;
+  n.label.querySelector('.ne').textContent = texto;
+  // la etiqueta visible es nombre, modelo y estado; los avisos quedan en el tooltip y en el inspector
+  const ve = !!activa?.veOrq && puedeVerLince(a);
+  const avisos = [DIAG.get(id)?.existe === false ? 'sin CLI' : '', ve ? 'puede ver Lince' : '', a.lectura_sin_garantia ? 'solo lectura no garantizado' : ''].filter(Boolean);
+  n.label.title = [modeloTxt, ...avisos].join(' · ');
+  n.label.setAttribute('aria-label', [a.nombre, modeloTxt, texto, ...avisos].join(', ') + '. Clic para inspeccionar');
+}
+function repintarNodos() {
+  for (const a of cfg.agentes) {
+    pintarNodo(a.id);
+    const nd = M.nodos.get(a.id); if (nd) nd.vuelo = S.enVuelo.get(a.id) ?? 0;
+  }
+}
+function vuelo(id) { if (!esActiva()) return; const n = M.nodos.get(id); if (n) n.vuelo = S.enVuelo.get(id) ?? 0; }
+const pulso3d = (id, color, reversa, etiqueta, falla) => { if (esActiva() && M.ok) M.pulso(id, new THREE.Color(color), reversa, etiqueta, falla); };
+
+function setEstado(id, e, ts) {
+  S.est.set(id, e);
+  if (!M.ok && esActiva() && cfg.porId.get(id)?.activo !== false) { const n = document.querySelector(`.nodo2d[data-id="${id}"] span`); if (n) n.textContent = msgEstado(e)[0]; }
+  if (e === 'inactivo') {
+    S.enVuelo.set(id, 0); vuelo(id);
+    for (const o of S.ordenes.values()) if (o.para === id && !o.t1) { o.t1 = ts; o.ok = false; o.cancelada = true; refrescarTarjeta(o.id, true); }
+    S.sucio = true;
+  }
+  if (esActiva()) { pintarNodo(id); if (S.sel === id) pintarCabInsp(); pintarCola(); }
+}
+
+/* ---------- MCP integrado ---------- */
+const mcpUi = { data: null, t: 0, items: new Map() };
+async function cargarMcp() {
+  mientras($('mcp'), 5);
+  try {
+    const r = await (await fetch('/api/mcp')).json();
+    mcpUi.data = r; renderMcp();
+    $('mcp-est').textContent = r.cargando ? 'consultando claude mcp list… (~15 s)' : r.error ? 'error: ' + recortar(r.error, 60) : `${r.mcp.length} servidores de Claude`;
+    clearTimeout(mcpUi.t);
+    if (r.cargando) mcpUi.t = setTimeout(cargarMcp, 2000);
+  } catch (e) { $('mcp-est').textContent = 'no se pudo leer /api/mcp'; }
+}
+async function asignarMcp(agente, mcp, activo) {
+  try {
+    const r = await fetch('/api/mcp/asignar', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({agente, mcp, activo})});
+    if (!r.ok) $('mcp-est').textContent = 'no se pudo asignar: ' + recortar(await r.text(), 80);
+  } catch (e) { $('mcp-est').textContent = 'no se pudo asignar'; }
+  cargarMcp();
+}
+function renderMcp() {
+  const ul = $('mcp'); ul.replaceChildren(); mcpUi.items.clear();
+  const d = mcpUi.data; if (!d) return;
+  if (!d.mcp.length) ul.append(h('li', {class: 'vacio', text: 'Sin datos todavía.'}));
+  for (const m of d.mcp) {
+    const li = h('li', {}, h('div', {class: 'f1'}, h('span', {class: 'pt', 'data-e': m.estado, title: m.detalle}),
+      h('span', {class: 'nom', text: m.nombre, title: m.nombre}), h('span', {class: 'n', text: String(S.usos.get(norm(m.nombre)) ?? 0)})),
+      h('div', {class: 'dest', text: `${m.origen} · ${m.destino || m.detalle}`, title: m.destino}));
+    if (m.asignable) {
+      const chips = h('div', {class: 'chips-ag', role: 'group', 'aria-label': `Agentes con ${m.nombre}`});
+      for (const id of d.destinos) {
+        const on = m.agentes.includes(id);
+        chips.append(h('button', {class: 'chipag', type: 'button', 'aria-pressed': String(on), text: nombre(id), onclick: () => asignarMcp(id, m.nombre, !on)}));
+      }
+      li.append(chips);
+    } else li.append(h('div', {class: 'nota', text: m.origen === 'usuario' ? 'Sin definición en ~/.claude.json.' : 'Solo disponible en sesión normal de Claude.'}));
+    li.addEventListener('click', ev => { if (M.ok && M.sector === 'mcp' && !ev.target.closest('button')) HERR.enfocarServidor(m.nombre); });
+    ul.append(li); mcpUi.items.set(norm(m.nombre), {li});
+  }
+}
+function sinapsis(agente, srv) {
+  S.usos.set(srv, (S.usos.get(srv) ?? 0) + 1);
+  if (!esActiva()) return;
+  const it = mcpUi.items.get(srv);
+  if (it) {
+    it.li.querySelector('.n').textContent = String(S.usos.get(srv));
+    it.li.classList.add('uso'); clearTimeout(it.t); it.t = setTimeout(() => it.li.classList.remove('uso'), 1500);
+  }
+  if (reducir || !it || !moduloVisible('mcp')) return;
+  const a = $('nb-' + agente)?.getBoundingClientRect(), b = it.li.getBoundingClientRect();
+  if (!a) return;
+  const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2, x2 = b.left + 14, y2 = b.top + b.height / 2;
+  const p = s('path', {d: `M${x1} ${y1} Q${(x1 + x2) / 2} ${Math.min(y1, y2) - 70} ${x2} ${y2}`, class: 'syn'}, $('sinapsis'));
+  setTimeout(() => p.remove(), 1050);
+}
+
+/* ---------- memoria de la sesión ---------- */
+/* Los hechos los manda el servidor; `recientes` marca los que acaban de llegar para animar su entrada. */
+const verTexto = t => t.replaceAll('&lt;', '<');
+const porBorrar = new Map(); // texto -> temporizador (5 s para deshacer)
+async function cambiarHecho(o, texto, cambio) {
+  const r = await fetch(`/api/sesiones/${o.id}/memoria/hecho`, {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({texto, ...cambio})});
+  if (!r.ok) avisoFlotante(await r.text(), true);
+  cargarMemoria();
+  if (M.ok && M.sector === 'memoria') MEMO.cargar();
+}
+function borrarHecho(x) {
+  const o = activa;
+  porBorrar.set(x.texto, setTimeout(() => { porBorrar.delete(x.texto); cambiarHecho(o, x.texto, {borrar: true}); }, 5000));
+  pintarMem();
+}
+function editarHecho(li, x) {
+  const t = h('textarea', {rows: '3', 'aria-label': 'Texto del hecho'}); t.value = verTexto(x.texto);
+  const guardar = () => {
+    const v = t.value.trim();
+    pintarMem(); // cierra el editor: mientras haya uno abierto no se repinta
+    if (v && v !== verTexto(x.texto)) cambiarHecho(activa, x.texto, {nuevo: v});
+  };
+  t.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); guardar(); } else if (ev.key === 'Escape') { ev.stopPropagation(); pintarMem(); }
+  });
+  li.replaceChildren(t, h('div', {class: 'mem-acc'}, h('button', {type: 'button', class: 'll-bot', text: 'Guardar', onclick: guardar}), h('button', {type: 'button', class: 'll-bot', text: 'Cancelar', onclick: pintarMem})));
+  t.focus();
+}
+function filaHecho(x) {
+  if (porBorrar.has(x.texto) && !x.global) return h('li', {class: 'borrado'}, h('span', {text: 'Hecho borrado. '}),
+    h('button', {type: 'button', class: 'll-bot', text: 'Deshacer', onclick: () => { clearTimeout(porBorrar.get(x.texto)); porBorrar.delete(x.texto); pintarMem(); }}));
+  const quien = x.global ? 'global (solo lectura)' : x.quien ? (cfg.porId.get(x.quien)?.nombre ?? x.quien) : 'sin autor';
+  const li = h('li', {class: [x.fijado && 'fijado', x.caducado && 'caducado', S.recientes.has(x.texto) && !reducir && 'entra'].filter(Boolean).join(' ')},
+    h('time', {title: [x.sesion && `sesión ${x.sesion}`, x.turno && `turno ${x.turno}`].filter(Boolean).join(' · '), text: `${x.cuando || x.fecha} · ${quien}${x.caducado ? ' · caducado' : ''}`}),
+    h('span', {class: 'mem-txt', text: verTexto(x.texto)}));
+  if (!x.global) {
+    const acc = (texto, etiqueta, f, extra = {}) => h('button', {type: 'button', class: 'll-bot', title: etiqueta, 'aria-label': etiqueta, text: texto, onclick: f, ...extra});
+    li.append(h('div', {class: 'mem-acc'},
+      acc(x.fijado ? '⭐ fijado' : '☆ fijar', x.fijado ? 'Quitar de fijados' : 'Fijar: se inyecta siempre', () => cambiarHecho(activa, x.texto, {fijado: !x.fijado}), {'aria-pressed': String(x.fijado)}),
+      acc(x.caducado ? 'vigente' : 'caducar', x.caducado ? 'Volver a inyectarlo' : 'Marcar caducado: no se inyecta', () => cambiarHecho(activa, x.texto, {caducado: !x.caducado})),
+      acc('editar', 'Editar', () => editarHecho(li, x)),
+      acc('borrar', 'Borrar (5 s para deshacer)', () => borrarHecho(x))));
+  }
+  return li;
+}
+function pintarMem() {
+  const ol = $('mem'), q = $('mem-buscar').value.trim().toLowerCase(); ol.replaceChildren();
+  const c = S.memCosto, p = $('mem-costo');
+  if (!c && !S.hechos.length) { mientras(ol, 4); p.textContent = ''; return; }
+  p.textContent = c ? `≈ ${miles(c.tokens)} tokens por turno (${miles(c.caracteres)} de ${miles(c.limite)} caracteres)${c.recortada ? ' · ⚠ pasa el límite: lo más viejo no se inyecta' : ''}` : '';
+  p.dataset.e = c?.recortada ? 'no' : '';
+  const ver = S.hechos.filter(x => !q || verTexto(x.texto).toLowerCase().includes(q));
+  if (!ver.length) { ol.append(h('li', {class: 'vacio', text: q ? 'Nada coincide.' : 'Aún no hay hechos. El director los guarda con <recordar>.'})); return; }
+  // Fijados arriba; el resto del más nuevo al más viejo.
+  for (const x of [...ver].reverse().sort((a, b) => b.fijado - a.fijado)) {
+    const li = filaHecho(x);
+    li.addEventListener('click', ev => { if (M.ok && M.sector === 'memoria' && !ev.target.closest('button,textarea')) MEMO.enfocarHecho(x.texto); });
+    ol.append(li);
+  }
+}
+$('mem-buscar').addEventListener('input', pintarMem);
+const archivoBtn = a => h('button', {class: 'arch', type: 'button', title: a.ruta, text: a.nombre, onmouseenter: () => MEMO?.destellar(a.ruta), onclick: () => (M.sector === 'memoria' && MEMO.enfocarRuta(a.ruta), abrirDoc(a.nombre, a.ruta))});
+async function cargarMemoria() {
+  if (!activa) return;
+  const o = activa;
+  try {
+    const r = await (await fetch(`/api/sesiones/${o.id}/memoria`)).json();
+    if (activa !== o) return;
+    // No se repinta mientras se está editando un hecho.
+    S.hechos = r.hechos ?? []; S.memCosto = r.costo ?? null;
+    if (!$('mem').querySelector('textarea')) pintarMem();
+    const tareas = $('tareas'); tareas.replaceChildren();
+    if (!r.tareas?.length) tareas.append(h('p', {class: 'vacio', text: 'Sin tareas guardadas en esta sesión.'}));
+    for (const t of [...(r.tareas ?? [])].reverse().slice(0, 12))
+      tareas.append(h('details', {class: 'grupo'}, h('summary', {}, h('span', {text: t.id}), h('small', {text: String(t.archivos.length)})), ...t.archivos.map(archivoBtn)));
+    const cl = $('claude-mem'); cl.replaceChildren();
+    if (!r.claude?.length) cl.append(h('p', {class: 'vacio', text: 'No se encontró memoria de Claude.'}));
+    r.claude?.forEach((g, i) => cl.append(h('details', {class: 'grupo', ...(i < 2 ? {open: ''} : {})},
+      h('summary', {title: g.grupo}, h('span', {text: g.grupo}), h('small', {text: String(g.archivos.length)})), ...g.archivos.map(archivoBtn))));
+  } catch (e) { console.warn('memoria no disponible', e); }
+}
+let tmMem = 0;
+const recargarMemoria = () => { clearTimeout(tmMem); tmMem = setTimeout(() => { cargarMemoria(); if (M.ok && M.sector === 'memoria') MEMO.cargar(); }, 1200); };
+
+/* ---------- explorador de archivos ---------- */
+/* Marcas de lo que tocaron los agentes. Las claves van en minúsculas: Windows no distingue. */
+const MARCA = {creado: ['+', 'creó'], modificado: ['●', 'editó'], consultado: ['◦', 'consultó']};
+const PESO = {consultado: 1, modificado: 2, creado: 3};
+const relDe = abs => abs.slice(activa.carpeta.length).replace(/^[\\/]+/, '').replaceAll('\\', '/').toLowerCase();
+const filtroArch = () => $('arch-filtro').value;
+const pasaArch = t => { const f = filtroArch(); return !!t && (f === 'tocados' || t.tipo === f); };
+const dentroDe = rel => [...S.toques].filter(([k]) => k.startsWith(rel + '/')).map(([, v]) => v);
+/** Pone al día la marca de una fila del árbol (archivo o carpeta). */
+function marcar(li) {
+  const b = li.querySelector(':scope > button'), rel = li.dataset.rel, dir = li.dataset.dir === '1';
+  const t = dir ? dentroDe(rel).sort((a, c) => PESO[c.tipo] - PESO[a.tipo])[0] : S.toques.get(rel);
+  b.querySelector('.mk')?.remove();
+  if (!t) { delete b.dataset.t; return; }
+  b.dataset.t = t.tipo;
+  const mk = h('span', {class: 'mk' + (dir ? ' dir' : ''), 'aria-hidden': 'true', text: dir ? '•' : MARCA[t.tipo][0]});
+  b.style.setProperty('--ag', colorOk(cfg.porId.get(t.agente)?.color)); // el destello de «recién tocado» usa el color de quien lo tocó
+  if (!dir) {
+    mk.style.setProperty('--ag', colorOk(cfg.porId.get(t.agente)?.color));
+    b.title = `${nombre(t.agente)} ${MARCA[t.tipo][1]} · ${hora(t.ts).slice(0, 5)} · ${t.veces} ${t.veces === 1 ? 'vez' : 'veces'}\n${b.dataset.ruta}`;
+    b.setAttribute('aria-label', `${b.dataset.nombre}: ${t.tipo}`);
+  }
+  b.append(mk);
+}
+/** En Archivos, lo que no es una nota indexada se avisa sin molestar. */
+function avisarSiNoEsta(nom, ruta) {
+  if (M.ok && M.sector === 'archivos' && CONST?.tiene(ruta) === false) avisoFlotante(`«${nom}» no está en el cerebro (solo notas .md de la bóveda).`);
+}
+/** La estrella elegida en 3D se despliega y marca en el árbol (sin abrir el cajón ni quitar el foco). */
+async function mostrarEnArbol(abs) {
+  if (!activa || !moduloVisible('arch') || !abs.toLowerCase().startsWith(activa.carpeta.toLowerCase())) return;
+  const partes = relDe(abs).split('/'), arbol = $('arbol');
+  const fila = rel => arbol.querySelector(`li[data-rel="${CSS.escape(rel)}"]`);
+  for (let n = 1; n < partes.length; n++) {
+    const li = fila(partes.slice(0, n).join('/'));
+    if (!li) return;
+    if (li.abrir && !li.querySelector(':scope > ul')) await li.abrir();
+  }
+  arbol.querySelector('.sel3d')?.classList.remove('sel3d');
+  const b = fila(partes.join('/'))?.querySelector(':scope > button');
+  if (b) { b.classList.add('sel3d'); b.scrollIntoView({block: 'nearest'}); }
+}
+function abrirDelArbol(nom, ruta, rel) {
+  avisarSiNoEsta(nom, ruta);
+  const t = S.toques.get(rel);
+  if (t?.tipo === 'modificado' && t.ck) {
+    mostrarDoc('diff', nom, `${ruta} · orden con checkpoint ${t.ck}`, fetch(url(`/checkpoints/${t.ck}/diff?ruta=` + encodeURIComponent(t.ruta)))
+      .then(async r => { const d = r.ok ? await r.text() : ''; return d.trim() ? d : (await fetch(url('/archivo?ruta=' + encodeURIComponent(ruta)))).text(); }));
+  } else abrirArchivo(nom, ruta);
+}
+async function poblarArbol(ul, ruta) {
+  const r = await fetch(url('/archivos' + (ruta ? '?ruta=' + encodeURIComponent(ruta) : '')));
+  if (!r.ok) { ul.append(h('li', {class: 'vacio', text: 'No se pudo leer la carpeta.'})); return; }
+  const {entradas} = await r.json();
+  if (!entradas.length && !ruta) ul.append(h('li', {class: 'vacio', text: 'Carpeta vacía.'}));
+  const filtrando = !!filtroArch(), pendientes = [];
+  for (const e of entradas) {
+    const rel = relDe(e.ruta);
+    if (filtrando && !(e.dir ? dentroDe(rel).some(pasaArch) : pasaArch(S.toques.get(rel)))) continue;
+    const li = h('li', {role: 'treeitem', 'data-rel': rel, 'data-dir': e.dir ? '1' : '0'});
+    if (e.dir) {
+      const b = h('button', {type: 'button', title: e.ruta, 'aria-expanded': 'false'}, h('span', {class: 'd', text: '▸ '}), e.nombre);
+      const abrir = async () => {
+        const sub = h('ul', {role: 'group'}); li.append(sub); b.firstChild.textContent = '▾ '; b.setAttribute('aria-expanded', 'true');
+        S.abiertas.add(rel);
+        await poblarArbol(sub, e.ruta);
+      };
+      li.abrir = abrir;
+      b.addEventListener('mouseenter', () => CONST?.destellar(e.ruta));
+      b.addEventListener('click', () => {
+        if (M.ok && M.sector === 'archivos' && !CONST?.enfocarCarpeta(e.ruta)) avisarSiNoEsta(e.nombre, e.ruta);
+        const abierta = li.querySelector(':scope > ul');
+        if (abierta) { abierta.remove(); S.abiertas.delete(rel); b.firstChild.textContent = '▸ '; b.setAttribute('aria-expanded', 'false'); return; }
+        abrir();
+      });
+      li.append(b);
+      if (filtrando || S.abiertas.has(rel)) pendientes.push(abrir);
+    } else {
+      li.append(h('button', {type: 'button', title: e.ruta + '\nDoble clic: ver en la vista previa', 'data-ruta': e.ruta, 'data-nombre': e.nombre, text: '  ' + e.nombre, onclick: () => abrirDelArbol(e.nombre, e.ruta, rel), ondblclick: () => abrirVista(e.ruta)}),
+        h('button', {type: 'button', class: 'ver-prev', title: 'Ver en la vista previa', 'aria-label': `Ver ${e.nombre} en la vista previa`, text: '👁', onclick: ev => { ev.stopPropagation(); abrirVista(e.ruta); }}));
+    }
+    if (!e.dir) li.querySelector(':scope > button')?.addEventListener('mouseenter', () => CONST?.destellar(e.ruta));
+    ul.append(li);
+    marcar(li);
+  }
+  if (filtrando && !ul.childElementCount && !ruta) ul.append(h('li', {class: 'vacio', text: 'Nada que mostrar con este filtro.'}));
+  for (const abrir of pendientes) await abrir();
+}
+let turnoArbol = 0;
+async function cargarArbol() {
+  if (!activa) return;
+  const o = activa, mio = ++turnoArbol, nuevo = h('ul');
+  $('arch-ruta').textContent = o.carpeta; $('arch-ruta').title = o.carpeta;
+  try { o.S.toques = new Map(Object.entries(await (await fetch(url('/tocados'))).json()).map(([ruta, t]) => [ruta.toLowerCase(), {...t, ruta}])); } catch (e) { /* sin marcas */ }
+  if (activa !== o) return;
+  await poblarArbol(nuevo, '');
+  if (activa === o && mio === turnoArbol) $('arbol').replaceChildren(...nuevo.childNodes);
+}
+$('arch-filtro').addEventListener('change', cargarArbol);
+let tmArbol = 0;
+/** Llega una marca en vivo: se repinta lo visible y destella. Un archivo que aún no está en el árbol obliga a releerlo. */
+function tocadoEnVivo(rel) {
+  const filas = [...$('arbol').querySelectorAll('li[data-rel]')], k = rel.toLowerCase();
+  let esta = false;
+  for (const li of filas) {
+    const r = li.dataset.rel, es = r === k;
+    if (!es && !k.startsWith(r + '/')) continue;
+    marcar(li);
+    if (es) esta = true;
+    const b = li.querySelector(':scope > button');
+    if (!reducir && (es || !li.querySelector(':scope > ul'))) { b.classList.remove('destello'); void b.offsetWidth; b.classList.add('destello'); }
+  }
+  if (!esta && (filtroArch() || S.toques.get(k)?.tipo === 'creado')) { clearTimeout(tmArbol); tmArbol = setTimeout(() => moduloVisible('arch') && cargarArbol(), 600); }
+}
+
+/* ---------- cambios (git) ---------- */
+async function cargarCambios() {
+  if (!activa) return;
+  const o = activa, ul = $('cambios');
+  mientras(ul, 4); cargarPuntos();
+  try {
+    const r = await (await fetch(`/api/sesiones/${o.id}/cambios`)).json();
+    if (activa !== o) return;
+    ul.replaceChildren();
+    if (!r.repo) { $('camb-est').textContent = 'no es un repositorio git'; ul.append(h('li', {class: 'vacio', text: 'Esta carpeta no es un repo git. Los cambios aparecen aquí cuando lo sea.'})); return; }
+    $('camb-est').textContent = r.cambios.length ? `${r.cambios.length} archivo(s) con cambios` : 'sin cambios';
+    for (const c of r.cambios) {
+      const cl = c.estado.includes('D') ? 'd' : c.estado.includes('A') || c.estado === '??' ? 'a' : '';
+      ul.append(h('li', {}, h('button', {type: 'button', title: c.ruta, onclick: () => abrirDiff(c.ruta)},
+        h('span', {class: 'e ' + cl, text: c.estado.trim() || '·'}), h('span', {class: 'r', text: c.ruta}))));
+    }
+  } catch (e) { $('camb-est').textContent = 'no se pudo leer'; }
+}
+/* ---------- checkpoints: foto antes de cada orden que edita ---------- */
+const listaArchivos = v => v.map(a => `  ${a.estado === 'A' ? '＋ se borra  ' : a.estado === 'D' ? '↺ reaparece ' : '↺ vuelve    '} ${a.ruta}`).join('\n');
+/** Fila «N archivos · +a −b · Deshacer» de la tarjeta de llamada. */
+function pintarCambios(o, caja, vivo) {
+  const c = o.cambios;
+  if (!c || caja.childElementCount) return;
+  if (vivo && !reducir) caja.classList.add('entra');
+  const n = c.archivos.length;
+  caja.append(
+    h('button', {class: 'll-bot', type: 'button', title: c.archivos.map(a => `${a.estado} ${a.ruta}`).join('\n'), onclick: () => verDiffPunto(c.n)},
+      `${n} archivo${n === 1 ? '' : 's'} · `, h('span', {class: 'mas', text: `+${c.mas}`}), ' ', h('span', {class: 'menos', text: `−${c.menos}`})),
+    h('button', {class: 'btn peq pel', type: 'button', text: 'Deshacer', onclick: () => restaurarPunto(c.n, 'deshacer')}));
+  const verlo = c.archivos.find(a => a.estado !== 'D' && /\.(html?|png|jpe?g|gif|webp|svg|pdf)$/i.test(a.ruta)); // lo que cambió y se puede mirar
+  if (verlo) caja.append(h('button', {class: 'll-bot ll-ver', type: 'button', text: 'Ver en vista previa', title: verlo.ruta, onclick: () => abrirVista(verlo.ruta)}));
+  if (vivo && !reducir) fotoCheckpoint(caja);
+}
+/** Se creó un checkpoint: la tarjeta hace «flash» y una miniatura de la foto vuela de su fila al panel de checkpoints
+    (o a la pestaña «Cambios» si ese panel no está a la vista). */
+function fotoCheckpoint(caja) {
+  const tarjeta = caja.closest('.llamada');
+  if (!tarjeta || !caja.isConnected) return;
+  tarjeta.classList.remove('foto'); void tarjeta.offsetWidth; tarjeta.classList.add('foto');
+  M.efectos.foto++;
+  const dest = moduloVisible('camb') ? $('puntos') : [...document.querySelectorAll('.d-tab')].find(t => t.getAttribute('aria-label') === MODULOS.camb.nombre);
+  const a = caja.getBoundingClientRect(), b = dest?.getBoundingClientRect();
+  if (!b || !a.width || !b.width) return;
+  const foto = h('div', {class: 'll-foto', 'aria-hidden': 'true'}, h('i'), h('i'), h('i'));
+  foto.style.cssText = `left:${a.left}px;top:${a.top}px`;
+  document.body.append(foto);
+  const fin = () => { foto.remove(); dest.classList.remove('late-ck'); void dest.offsetWidth; dest.classList.add('late-ck'); };
+  foto.animate([{transform: 'translate(0,0) scale(1) rotate(-4deg)', opacity: 1}, {transform: `translate(${b.left + 14 - a.left}px,${b.top + 10 - a.top}px) scale(.3) rotate(7deg)`, opacity: .2}],
+    {duration: 520, easing: 'cubic-bezier(.5,0,.8,.35)', fill: 'forwards'}).finished.then(fin, fin);
+}
+const verDiffPunto = n => mostrarDoc('diff', `checkpoint ${n}`, `orden con checkpoint ${n}`, fetch(url(`/checkpoints/${n}/diff`)).then(async r => r.ok ? r.text() : 'No se pudo abrir: ' + await r.text()));
+async function restaurarPunto(n, modo) {
+  const base = url(`/checkpoints/${n}`);
+  const r = await fetch(`${base}?modo=${modo}`);
+  if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+  const p = await r.json();
+  if (!p.archivos.length) { avisoFlotante('Nada que restaurar: los archivos ya están como en el checkpoint.'); return; }
+  let texto = `${modo === 'hasta' ? 'Volver todo al estado de' : 'Deshacer lo que cambió la orden con'} checkpoint ${n}:\n\n${listaArchivos(p.archivos)}`;
+  if (p.posteriores.length) texto += `\n\nOjo: estos cambiaron otra vez después de esa orden y esos cambios también se pierden:\n  ${p.posteriores.join('\n  ')}`;
+  texto += '\n\nAntes se guarda otro checkpoint, así que se puede revertir.';
+  if (!(await confirmar(modo === 'hasta' ? 'Restaurar hasta aquí' : 'Deshacer', texto, 'Restaurar'))) return;
+  const x = await fetch(base, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({modo})});
+  if (!x.ok) { avisoFlotante(await x.text(), true); return; }
+  const d = await x.json();
+  if (d.avisos.length) avisoFlotante(d.avisos.join(' · '), true);
+}
+async function cargarPuntos() {
+  const o = activa, ul = $('puntos');
+  let d;
+  try { d = await (await fetch(`/api/sesiones/${o.id}/checkpoints`)).json(); } catch { return; }
+  if (activa !== o) return;
+  ul.replaceChildren();
+  if (!d.repo) {
+    ul.append(h('li', {class: 'vacio'}, h('p', {text: 'Sin repo git no hay checkpoints ni «Deshacer».'}),
+      h('button', {class: 'btn peq pri', type: 'button', text: 'Activar checkpoints (git init)', onclick: async () => {
+        const r = await fetch(`/api/sesiones/${o.id}/checkpoints/activar`, {method: 'POST'});
+        if (!r.ok) avisoFlotante(await r.text(), true); else cargarCambios();
+      }})));
+    return;
+  }
+  if (!d.puntos.length) ul.append(h('li', {class: 'vacio', text: 'Aún no hay checkpoints: se crean cuando un agente edita archivos.'}));
+  for (const p of [...d.puntos].reverse()) ul.append(h('li', {},
+    h('div', {class: 'pt-txt'}, h('time', {text: `#${p.n} · ${new Date(p.ts * 1000).toLocaleString('es-CL', {hour12: false})}`}), h('span', {title: p.texto, text: p.texto})),
+    h('button', {class: 'll-bot', type: 'button', text: 'Diff', onclick: () => verDiffPunto(p.n)}),
+    h('button', {class: 'll-bot', type: 'button', text: 'Restaurar hasta aquí', onclick: () => restaurarPunto(p.n, 'hasta')})));
+}
+$('mcp-ref').addEventListener('click', async () => { await fetch('/api/mcp/refrescar', {method: 'POST'}); cargarMcp(); });
+$('arch-ref').addEventListener('click', cargarArbol);
+$('camb-ref').addEventListener('click', cargarCambios);
+
+/* ---------- chat ---------- */
+const msgs = $('msgs');
+// El chat se queda SIEMPRE abajo salvo que el usuario suba a leer a mano (rueda, toque, teclado o barra).
+// Antes se medía la posición: al ocultar el panel (vista previa, otra pestaña) el navegador lo dejaba arriba y ahí se quedaba.
+const alFondo = () => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+let leyendoArriba = false, gestoUsuario = false;
+for (const t of ['wheel', 'touchstart', 'keydown', 'pointerdown']) msgs.addEventListener(t, () => { gestoUsuario = true; }, {passive: true});
+msgs.addEventListener('scroll', () => {
+  if (!msgs.clientHeight) return; // oculto: el navegador lo resetea, no es el usuario
+  if (gestoUsuario) leyendoArriba = !alFondo();
+  gestoUsuario = false;
+});
+const fijado = () => !leyendoArriba;
+const bajarChat = () => { if (!leyendoArriba && msgs.clientHeight) msgs.scrollTop = msgs.scrollHeight; };
+new ResizeObserver(bajarChat).observe(msgs); // al volver a mostrarse (cerrar vista previa, cambiar de pestaña o de panel)
+new MutationObserver(() => requestAnimationFrame(bajarChat)).observe(msgs, {childList: true, subtree: true, characterData: true});
+function addChat(e, vivo) {
+  const pegado = fijado();
+  if (e.t === 'orden') {
+    const o = S.ordenes.get(e.orden_id); if (!o) return;
+    const el = crearTarjeta(o, vivo);
+    // La revisión cuelga bajo la tarjeta del que implementó.
+    const madre = o.revisa && msgs.querySelector(`.llamada[data-orden="${o.revisa}"]`);
+    if (madre) { el.classList.add('sub-rev'); madre.after(el); } else msgs.append(el);
+    if (!o.t1) { const caja = el.querySelector('.ll-vivo'); caja.scrollTop = caja.scrollHeight; }
+    if (pegado) msgs.scrollTop = msgs.scrollHeight;
+    if (vivo && !o.revisa) desplegar(el, o.para);
+    return;
+  }
+  if (e.t === 'tests') {
+    const p = S.pruebas.get(e.run); if (!p) return;
+    const el = h('article', {class: 'llamada pruebas' + (vivo && !reducir ? ' entra' : ''), 'data-run': String(p.run)});
+    pintarTests(p, el);
+    msgs.append(el);
+    if (pegado) msgs.scrollTop = msgs.scrollHeight;
+    return;
+  }
+  if (e.t === 'interrumpida') {
+    msgs.append(tarjetaInterrumpida(e));
+    msgs.scrollTop = msgs.scrollHeight;
+    return;
+  }
+  if (e.t === 'pausa') {
+    msgs.append(tarjetaPausa(e));
+    msgs.scrollTop = msgs.scrollHeight;
+    return;
+  }
+  const de = e.de === 'usuario' ? 'usuario' : e.de === 'sistema' ? 'sistema' : 'director';
+  const quien = {usuario: 'Tú', director: 'Director', sistema: 'Sistema'}[de];
+  const cabNombre = h('span', {text: e.guia ? 'Tú · guiando' : quien});
+  if (de === 'director' && e.modelo) cabNombre.append(h('span', {class: 'dir-mod-tag', text: `· ${e.modelo}`}));
+  const m = h('article', {class: 'msg ' + de + (vivo && !reducir ? ' entra' : '')}, h('div', {class: 'quien'}, cabNombre, h('time', {text: hora(e.ts)})));
+  const final = e.texto ?? '';
+  // Los avisos del sistema traen stderr: van como texto plano para no deformarlos.
+  if (final) m.append(de === 'sistema' ? h('p', {class: 'txt', text: final}) : md(final, vivo && !reducir));
+  if (e.adjuntos?.length) {
+    const ad = h('div', {class: 'chips'});
+    for (const x of e.adjuntos) ad.append(h('span', {class: 'chip adj' + (x.protegida ? ' prot' : ''), title: x.ruta, text: `${x.protegida ? '⛔' : x.dir ? '📁' : '📄'} ${x.nombre}${x.protegida ? ' · ruta protegida' : ''}`}));
+    m.append(ad);
+  }
+  if (e.seleccion?.length) {
+    const sc = h('div', {class: 'chips'});
+    for (const x of e.seleccion) sc.append(h('span', {class: 'chip sel', title: String(x.selector), text: `⌖ ${x.tag}: ${recortar(String(x.selector), 48)}`}));
+    m.append(sc);
+  }
+  msgs.append(m);
+  if (pegado || de === 'usuario') msgs.scrollTop = msgs.scrollHeight;
+}
+function chat(e, vivo) { S.chat.push(e); if (esActiva()) { addChat(e, vivo); pintarParcial(); } }
+/* la respuesta del director mientras llega: una burbuja con cursor, que el mensaje final reemplaza */
+let rafParcial = 0;
+/** Lo que llegó de más se añade palabra a palabra (cada una aparece con un fade de 80 ms). El texto llega entero y creciente:
+    si ya no continúa lo mostrado (otra pestaña, un reinicio), se pinta de nuevo sin animar. */
+function escribirParcial(txt, texto) {
+  const visto = txt.textContent;
+  if (texto === visto) return;
+  if (reducir || !texto.startsWith(visto)) { txt.textContent = texto; return; }
+  const resto = texto.slice(visto.length);
+  if (resto.length > 400) { txt.append(resto); return; } // un bloque grande (reconexión): sin animar palabra por palabra
+  for (const trozo of resto.split(/(\s+)/)) {
+    if (!trozo) continue;
+    if (/^\s/.test(trozo)) txt.append(trozo); else txt.append(h('span', {class: 'pal', text: trozo}));
+  }
+  // los trozos viejos ya no se animan: se funden en uno para que el nodo no crezca sin fin
+  while (txt.childNodes.length > 60) { const a = txt.firstChild, b = a.nextSibling; b.textContent = a.textContent + b.textContent; a.remove(); }
+}
+function pintarParcial() {
+  if (rafParcial) return;
+  rafParcial = requestAnimationFrame(() => {
+    rafParcial = 0;
+    const s = activa?.S; if (!s) return;
+    let m = msgs.querySelector('.msg.parcial');
+    if (!s.parcial) { m?.remove(); return; }
+    const pegado = fijado();
+    if (!m) m = h('article', {class: 'msg director parcial', 'aria-busy': 'true'}, h('div', {class: 'quien'}, h('span', {text: 'Director'})), h('p', {class: 'txt'}));
+    escribirParcial(m.querySelector('.txt'), s.parcial);
+    if (msgs.lastElementChild !== m) msgs.append(m);
+    if (pegado) msgs.scrollTop = msgs.scrollHeight;
+  });
+}
+function parcial(texto) { S.parcial = texto; if (esActiva()) pintarParcial(); }
+
+/* ---------- tarjetas de llamada: «Director → Agente» con latido, texto en vivo y herramientas ---------- */
+const MAX_LINEAS = 400, MAX_TOOLS = 80;
+const duracion = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const miles = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
+const ESTADO_LL = {viva: ['', 'trabajando'], ok: ['✓', 'terminó bien'], fallo: ['✕', 'falló'], cancelada: ['–', 'cancelada']};
+/** Cuando el director delega, la tarjeta sale del orbe del agente y vuela hasta su sitio en el chat (FLIP de 300 ms).
+    Va una copia fija sobre toda la ventana (el chat recorta lo que se sale de él). Sin mapa a la vista, o sin orbe visible: queda la entrada normal. */
+function desplegar(el, agente) {
+  if (reducir || !M.ok || esSolo() || !moduloVisible('chat')) return;
+  const desde = M.pantalla(agente); if (!desde) return;
+  const r = el.getBoundingClientRect(), caja = msgs.getBoundingClientRect();
+  if (!r.width || r.bottom < caja.top || r.top > caja.bottom) return; // no está a la vista: no hay a dónde volar
+  const fantasma = el.cloneNode(true);
+  fantasma.classList.remove('entra'); fantasma.classList.add('ll-vuelo'); fantasma.setAttribute('aria-hidden', 'true'); fantasma.inert = true;
+  Object.assign(fantasma.style, {left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px'});
+  document.body.append(fantasma);
+  el.classList.remove('entra'); el.style.visibility = 'hidden';
+  M.efectos.vuelo++;
+  const dx = desde.x - (r.left + r.width / 2), dy = desde.y - (r.top + r.height / 2);
+  const fin = () => { fantasma.remove(); el.style.visibility = ''; };
+  fantasma.animate([{transform: `translate(${dx}px, ${dy}px) scale(.08)`, opacity: .2}, {transform: 'none', opacity: 1}],
+    {duration: 300, easing: 'cubic-bezier(.2,.8,.2,1)'}).finished.then(fin, fin);
+}
+function crearTarjeta(o, vivo) {
+  const el = h('article', {class: 'llamada' + (vivo && !reducir ? ' entra' : ''), 'data-orden': String(o.id)});
+  el.style.setProperty('--c', colorOk(cfg.porId.get(o.para)?.color));
+  const abrir = () => cfg.porId.has(o.para) && abrirInspector(o.para, o.id);
+  el.append(
+    h('button', {class: 'll-cab', type: 'button', title: 'Abrir el inspector del agente', onclick: abrir},
+      h('span', {class: 'll-senal', 'aria-hidden': 'true'}, h('i', {class: 'll-halo'}), h('i', {class: 'll-punto'}), h('b', {class: 'll-marca'})),
+      h('span', {class: 'll-quien'}, h('span', {text: o.revisa ? 'Revisión → ' : 'Director → '}), h('strong', {text: nombre(o.para)})),
+      h('span', {class: 'sr ll-estado'}),
+      h('time', {class: 'll-reloj'})),
+    h('p', {class: 'll-resumen', title: o.texto, text: o.texto, onclick: abrir}),
+    h('div', {class: 'll-chips'}),
+    h('div', {class: 'll-ck'}),
+    h('div', {class: 'll-barra'},
+      h('button', {class: 'll-bot ll-plegar', type: 'button', onclick: () => { o.plegada = !o.plegada; pintarTarjeta(o, el); }}),
+      h('button', {class: 'll-bot ll-todo', type: 'button', onclick: () => { o.expandida = !o.expandida; o.plegada = false; pintarTarjeta(o, el); }})),
+    h('div', {class: 'll-vivo', tabindex: '0', 'aria-live': 'off', 'aria-label': `Texto de ${nombre(o.para)}`}),
+    h('p', {class: 'll-meta'}),
+    h('button', {class: 'll-bot ll-3d', type: 'button', title: 'Encender en Archivos lo que tocó esta orden', onclick: () => verArchivos([...(o.archivos ?? [])].map(absDeSesion), `orden #${o.id}`)}));
+  const b3d = el.querySelector('.ll-3d'); b3d.hidden = !o.archivos?.size; b3d.textContent = `Ver en 3D (${o.archivos?.size ?? 0})`;
+  pintarTarjeta(o, el);
+  return el;
+}
+/** Idempotente: pone la tarjeta al día con el estado de la orden. `vivo`: el cambio acaba de ocurrir (se anima). */
+function pintarTarjeta(o, el, vivo = false) {
+  const e = !o.t1 ? 'viva' : o.ok ? 'ok' : o.cancelada ? 'cancelada' : 'fallo';
+  const antes = el.dataset.e; el.dataset.e = e;
+  if (antes === 'viva' && e !== 'viva') el.classList.add('fin');
+  el.querySelector('.ll-marca').textContent = ESTADO_LL[e][0];
+  el.querySelector('.ll-estado').textContent = ESTADO_LL[e][1];
+  el.querySelector('.ll-reloj').textContent = duracion((o.t1 ?? Date.now()) - o.t0);
+  const chips = el.querySelector('.ll-chips');
+  for (let i = chips.childElementCount; i < o.tools.length; i++) {
+    const t = o.tools[i];
+    chips.append(h('span', {class: 'll-tool' + (vivo && !reducir ? ' entra' : ''), title: `${t.nombre} ${t.detalle}`, text: `${t.nombre} ${recortar(t.detalle.split(/[\\/]/).slice(-2).join('/'), 36)}`}));
+  }
+  const caja = el.querySelector('.ll-vivo');
+  const firma = e === 'viva' ? 'v' + o.n : e;
+  if (caja.dataset.firma !== firma) {
+    caja.dataset.firma = firma;
+    const pegado = caja.scrollHeight - caja.scrollTop - caja.clientHeight < 30;
+    const texto = e === 'viva' ? o.lineas.join('\n') : o.final || o.lineas.join('\n');
+    if (e === 'ok' && texto) caja.replaceChildren(md(texto, vivo && !reducir));
+    else caja.textContent = texto || (e === 'viva' ? 'esperando la primera respuesta…' : '');
+    if (e !== 'viva') caja.scrollTop = 0; else if (pegado) caja.scrollTop = caja.scrollHeight;
+  }
+  caja.hidden = !!o.plegada;
+  el.classList.toggle('expandida', !!o.expandida);
+  const plegar = el.querySelector('.ll-plegar');
+  plegar.textContent = `${o.plegada ? '▸' : '▾'} ${e === 'viva' ? 'en vivo' : 'resultado'}`;
+  plegar.setAttribute('aria-expanded', String(!o.plegada));
+  el.querySelector('.ll-todo').textContent = o.expandida ? 'ver menos' : 'ver todo';
+  pintarCambios(o, el.querySelector('.ll-ck'), vivo);
+  if (o.revertido && !el.querySelector('.ll-revertido')) el.querySelector('.ll-meta').before(h('p', {class: 'll-revertido', role: 'alert', text: o.revertido}));
+  const meta = [];
+  if (e !== 'viva') meta.push(`duró ${duracion(o.t1 - o.t0)}`);
+  if (o.uso) { const a = o.uso.estimado ? '≈ ' : ''; meta.push(`${a}${miles(o.uso.tokens_in)} → ${miles(o.uso.tokens_out)} tokens`, `${a}US$ ${o.uso.costo_usd.toFixed(4)}`); }
+  el.querySelector('.ll-meta').textContent = meta.join(' · ');
+}
+function refrescarTarjeta(id, vivo) {
+  if (!esActiva()) return;
+  const el = msgs.querySelector(`.llamada[data-orden="${id}"]`), o = S.ordenes.get(id);
+  if (!el || !o) return;
+  const pegado = fijado();
+  pintarTarjeta(o, el, vivo);
+  if (pegado) msgs.scrollTop = msgs.scrollHeight;
+}
+setInterval(() => { // reloj de las llamadas en curso
+  for (const el of msgs.querySelectorAll('.llamada[data-orden][data-e=viva]')) {
+    const o = S.ordenes.get(+el.dataset.orden);
+    if (o) el.querySelector('.ll-reloj').textContent = duracion(Date.now() - o.t0);
+  }
+}, 1000);
+
+/* ---------- tarjeta de tests: barra que se llena, ✓ o ✕ con los fallos ---------- */
+const PIDE = {usuario: 'Tú → ', director: 'Director → ', auto: 'Tras los cambios → '};
+/** Confeti mínimo: unas pocas chispas de colores saltan del extremo de la barra cuando pasan todos los tests. */
+function confeti(barra) {
+  const b = barra.getBoundingClientRect();
+  if (reducir || !b.width || b.bottom < 0 || b.top > innerHeight) return;
+  M.efectos.confeti++;
+  const colores = ['#4CC9B0', '#E59A38', '#EDE8DC'];
+  for (let i = 0; i < 14; i++) {
+    const p = h('i', {class: 'confeti', 'aria-hidden': 'true'}), ang = -Math.PI * (.12 + .76 * Math.random()), v = 45 + Math.random() * 75;
+    const dx = Math.cos(ang) * v, dy = Math.sin(ang) * v, giro = Math.random() * 540 - 270;
+    p.style.cssText = `left:${b.right - 8}px;top:${b.top + b.height / 2}px;background:${colores[i % 3]}`;
+    document.body.append(p);
+    const fin = () => p.remove();
+    p.animate([{transform: 'translate(0,0) rotate(0)', opacity: 1}, {transform: `translate(${dx}px,${dy}px) rotate(${giro / 2}deg)`, opacity: 1, offset: .55},
+      {transform: `translate(${dx * 1.15}px,${dy + 38}px) rotate(${giro}deg)`, opacity: 0}], {duration: 700 + Math.random() * 300, easing: 'cubic-bezier(.2,.7,.4,1)'}).finished.then(fin, fin);
+  }
+}
+function pintarTests(p, el) {
+  const e = !p.fin ? 'viva' : p.fin.ok ? 'ok' : p.fin.motivo === 'cancelado' ? 'cancelada' : 'fallo';
+  const antes = el.dataset.e; el.dataset.e = e;
+  if (antes === 'viva' && e !== 'viva') el.classList.add('fin');
+  if (!el.childElementCount) el.append(
+    h('div', {class: 'll-cab'},
+      h('span', {class: 'll-senal', 'aria-hidden': 'true'}, h('i', {class: 'll-halo'}), h('i', {class: 'll-punto'}), h('b', {class: 'll-marca'})),
+      h('span', {class: 'll-quien'}, h('span', {text: PIDE[p.pide] ?? ''}), h('strong', {text: 'Tests'})),
+      h('span', {class: 'sr ll-estado'})),
+    h('p', {class: 'll-resumen', text: p.comando}),
+    h('div', {class: 'pr-barra', role: 'progressbar', 'aria-label': 'Avance de los tests'}, h('i'), h('b')), // verde: pasan; rojo: fallan
+    h('p', {class: 'll-meta'}),
+    h('ul', {class: 'pr-fallos'}),
+    h('div', {class: 'll-ck'}, h('button', {class: 'btn peq pel', type: 'button', text: 'Cancelar', onclick: () => fetch(url('/tests/cancelar'), {method: 'POST'})})));
+  el.querySelector('.ll-marca').textContent = ESTADO_LL[e][0];
+  el.querySelector('.ll-estado').textContent = ESTADO_LL[e][1];
+  // La barra se llena test a test: un tramo verde (pasan) y uno rojo (fallan). `fallan` solo lo cuenta `cargo test`; en otros ejecutores va todo verde hasta el final.
+  const barra = el.querySelector('.pr-barra'), rf = p.fin?.resumen, mal0 = p.fallan ?? 0;
+  let ok = null, mal = 0;
+  if (p.fin) { if (rf?.total) { ok = 100 * rf.pasan / rf.total; mal = 100 * rf.fallan / rf.total; } else { ok = p.fin.ok ? 100 : 0; mal = p.fin.ok ? 0 : 100; } }
+  else if (p.total) { ok = 100 * Math.max(0, p.hechos - mal0) / p.total; mal = 100 * mal0 / p.total; }
+  mal = ok === null ? 0 : Math.min(mal, 100 - Math.min(ok, 100));
+  barra.classList.toggle('indet', ok === null);
+  barra.firstChild.style.width = ok === null ? '' : `${Math.min(ok, 100)}%`;
+  barra.lastChild.style.width = ok === null ? '' : `${mal}%`;
+  if (ok === null) barra.removeAttribute('aria-valuenow'); else barra.setAttribute('aria-valuenow', String(Math.round(ok + mal)));
+  // terminó en vivo (al releer el historial una corrida pasa por «viva» y «ok» de golpe: eso no es en vivo) y sin un solo fallo
+  if (antes === 'viva' && e === 'ok' && rf?.total && !rf.fallan && Date.now() - (p.fin.ts ?? 0) < 3000) confeti(barra);
+  const meta = el.querySelector('.ll-meta');
+  if (!p.fin) meta.textContent = p.total ? `${p.hechos}/${p.total} · ${p.linea}` : p.linea || 'corriendo…';
+  else {
+    const r = p.fin.resumen;
+    meta.textContent = [r.total ? `${r.pasan} pasan · ${r.fallan} fallan · ${r.total} en total` : p.fin.ok ? 'terminó bien' : 'falló',
+      p.fin.motivo, p.fin.ms !== undefined ? `duró ${duracion(p.fin.ms)}` : ''].filter(Boolean).join(' · ');
+    el.querySelector('.pr-fallos').replaceChildren(...r.fallos.map(f => h('li', {},
+      h('button', {type: 'button', class: 'pr-fallo', disabled: '', title: f.mensaje}, h('b', {text: f.nombre}), h('small', {text: f.archivo ? `${f.archivo}${f.linea ? ':' + f.linea : ''}` : ''}), h('span', {text: f.mensaje})))));
+    el.querySelectorAll('.pr-fallo').forEach((b, i) => {
+      const f = r.fallos[i];
+      if (!f.archivo) return;
+      b.disabled = false;
+      b.addEventListener('click', () => abrirFallo(f));
+    });
+    el.querySelector('.ll-ck').hidden = true;
+  }
+}
+async function abrirFallo(f) {
+  const abs = /^([a-z]:|[\\/])/i.test(f.archivo) ? f.archivo : `${activa.carpeta}\\${f.archivo.replace(/\//g, '\\')}`;
+  mostrarModulo('arch');
+  await abrirArchivo(f.archivo, abs);
+  if (f.linea) { const box = $('i-flujo'), pre = box.querySelector('.cod'); if (pre) box.scrollTop = Math.max(0, (f.linea - 4) * parseFloat(getComputedStyle(pre).lineHeight)); }
+}
+function refrescarTests(run) {
+  if (!esActiva()) return;
+  const el = msgs.querySelector(`.llamada[data-run="${run}"]`), p = S.pruebas.get(run);
+  if (!el || !p) return;
+  const pegado = fijado();
+  pintarTests(p, el);
+  if (pegado) msgs.scrollTop = msgs.scrollHeight;
+}
+/** No se detectó cómo correr los tests: se proponen comandos y se guarda el elegido (o uno escrito) en .lince/proyecto.toml. */
+function avisoTests(sugerencias = []) {
+  abrirModal('Tests sin configurar', (caja, cerrar) => {
+    const guardar = async cmd => {
+      const r = await fetch(url('/tests-comando'), {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({tests: cmd})});
+      if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+      cerrar(); avisoFlotante('Guardado en .lince/proyecto.toml'); lanzarTests();
+    };
+    const campo = h('input', {type: 'text', 'aria-label': 'Comando de tests', placeholder: 'p. ej. cargo test, npm test, pytest -q', value: sugerencias[0] ?? ''});
+    const lista = h('ul', {class: 'carpetas'}, ...sugerencias.map(s => h('li', {}, h('button', {type: 'button', title: 'Guardar y correr', text: s, onclick: () => guardar(s)}))));
+    caja.append(
+      h('div', {class: 'cuerpo'},
+        h('p', {text: 'Lince no encontró cómo correr los tests de esta carpeta.' + (sugerencias.length ? ' Sugerencias (un clic las guarda y corre):' : ' Escribe el comando y se guarda en .lince/proyecto.toml.')}),
+        lista, h('div', {class: 'fila'}, campo)),
+      h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Ahora no', onclick: cerrar}),
+        h('button', {class: 'btn pri', type: 'button', text: 'Guardar y correr', onclick: () => campo.value.trim() && guardar(campo.value.trim())})));
+  });
+}
+async function lanzarTests(aprobar) {  if (!activa) return;
+  const r = await fetch(url('/tests'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({aprobar})});
+  if (r.status === 428) { // comando nuevo o cambiado: se enseña tal cual antes de ejecutarlo
+    const d = await r.json();
+    if (await confirmar('Ejecutar este comando de tests', `Comando:  ${d.comando}\nCarpeta:  ${d.carpeta}${d.scripts ? '\n\nQue a su vez ejecuta:\n' + d.scripts : ''}`, 'Ejecutar')) await lanzarTests(d.clave);
+  } else if (r.status === 422) { // sin comando de tests: sugerencias y botón para guardar
+    const d = await r.json().catch(() => ({})); avisoTests(d.sugerencias ?? []);
+  } else if (!r.ok) avisoFlotante(await r.text(), true);
+  else mostrarModulo('chat');
+}
+$('btn-tests').addEventListener('click', () => lanzarTests());
+
+/* ---------- gasto: chip de la pestaña, presupuesto y pausa ---------- */
+const usdNum = n => n >= 1 ? n.toFixed(2) : n.toFixed(4);
+const usd = n => 'US$ ' + usdNum(n);
+/** El contador de dólares rueda como un odómetro: cada dígito que cambia sube un escalón. Solo al subir, en vivo, y si el
+    número mide lo mismo (al pasar de 4 a 2 decimales no hay columnas que casar). */
+function rodarGasto(c, txt, antes, ahora, tok) {
+  const pre = c.dataset.pre ?? '', cols = [];
+  const nodos = [...ahora].map((d, i) => {
+    if (d === antes[i]) return d;
+    const col = h('span', {class: 'od-c'}, h('span', {class: 'od-p'}, h('i', {text: antes[i]}), h('i', {text: d})));
+    cols.push(col.firstChild); return col;
+  });
+  c.replaceChildren(`${pre}US$ `, ...nodos, ` · ${tok} tok`);
+  M.efectos.odometro++;
+  const tok0 = c._rod, fin = () => { if (c._rod === tok0) c.textContent = txt; };
+  Promise.all(cols.map(p => p.animate([{transform: 'translateY(0)'}, {transform: 'translateY(-50%)'}], {duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards'}).finished)).then(fin, fin);
+}
+function pintarGasto(rodar = false) {
+  const c = $('chip-gasto'), g = S.gasto;
+  const txt = g ? `${g.estimado ? '≈ ' : ''}${usd(g.usd)} · ${miles(g.tokens_in + g.tokens_out)} tok` : 'US$ –';
+  const antes = c.dataset.num, ahora = g ? usdNum(g.usd) : '';
+  c._rod = (c._rod ?? 0) + 1; // cualquier repintado cancela el fin de un giro anterior
+  c.dataset.pre = g?.estimado ? '≈ ' : '';
+  if (rodar && !reducir && g && antes && antes.length === ahora.length && c.dataset.ses === activa?.id && +ahora > +antes) rodarGasto(c, txt, antes, ahora, miles(g.tokens_in + g.tokens_out));
+  else c.textContent = txt;
+  c.dataset.num = ahora; c.dataset.ses = activa?.id ?? '';
+  c.setAttribute('aria-label', txt); // el giro tiene dígitos duplicados: el lector de pantalla lee siempre el valor final
+  c.dataset.n = g?.nivel ?? 'ok';
+  const l = g && [g.limite.usd > 0 && usd(g.limite.usd), g.limite.tokens > 0 && `${miles(g.limite.tokens)} tokens`].filter(Boolean).join(' · ');
+  c.title = `Gasto de esta pestaña${l ? ` · límite ${l} (${Math.round(g.fraccion * 100)} % usado)` : ' · sin presupuesto'} · clic para cambiarlo`;
+}
+async function cargarGasto() {
+  const o = activa; if (!o) return;
+  try { const g = await (await fetch(`/api/sesiones/${o.id}/gasto`)).json(); o.S.gasto = g; if (activa === o) pintarGasto(); } catch (e) { /* sin servidor */ }
+}
+async function guardarPresupuesto(propio, tarea) {
+  const r = await fetch(url('/gasto'), {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({propio, tarea})});
+  if (!r.ok) avisoFlotante(await r.text(), true);
+}
+$('chip-gasto').addEventListener('click', () => {
+  const p = S.gasto?.propio;
+  abrirModal('Presupuesto de esta pestaña', (caja, cerrar) => {
+    const t = h('input', {type: 'text', inputmode: 'numeric', 'aria-label': 'Límite de tokens', value: String(p?.tokens ?? '')});
+    const d = h('input', {type: 'text', inputmode: 'decimal', 'aria-label': 'Límite en dólares', value: String(p?.usd ?? '')});
+    const porTarea = [['tokens', 'Tokens por tarea'], ['turnos', 'Turnos por tarea'], ['minutos', 'Minutos por tarea']]
+      .map(([k, etiqueta]) => [k, etiqueta, h('input', {type: 'text', inputmode: 'numeric', 'aria-label': etiqueta, value: String(S.gasto?.tarea?.[k] || '')})]);
+    caja.append(h('div', {class: 'cuerpo'},
+      h('p', {text: 'Al llegar al 80 % se avisa; al 100 % las órdenes nuevas se pausan y se te pregunta. 0 = sin límite.'}),
+      h('div', {}, h('label', {text: 'Tokens'}), t), h('div', {}, h('label', {text: 'USD'}), d),
+      h('p', {text: 'Tope de cada tarea (cada mensaje tuyo). Al llegar, las órdenes esperan tu decisión. «Turnos» son llamadas a modelos.'}),
+      ...porTarea.map(([, etiqueta, campo]) => h('div', {}, h('label', {text: etiqueta}), campo))),
+      h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Usar el de Configuración', onclick: () => { cerrar(); guardarPresupuesto(null); }}),
+        h('button', {class: 'btn pri', type: 'button', text: 'Guardar', onclick: () => {
+          const tokens = Math.round(Number(t.value || 0)), dolares = Number((d.value || '0').replace(',', '.'));
+          if (!(tokens >= 0 && dolares >= 0)) { avisoFlotante('El presupuesto debe ser un número positivo.', true); return; }
+          const tarea = Object.fromEntries(porTarea.map(([k, , campo]) => [k, Math.round(Number(campo.value || 0))]));
+          if (!Object.values(tarea).every(v => v >= 0)) { avisoFlotante('Los topes por tarea deben ser números positivos.', true); return; }
+          cerrar(); guardarPresupuesto({tokens, usd: dolares}, tarea);
+        }})));
+  });
+});
+function tarjetaPausa(e) {
+  const g = e.gasto, resuelta = e.resuelta !== undefined;
+  const decidir = async seguir => {
+    const r = await fetch(url('/presupuesto/decidir'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({seguir})});
+    if (!r.ok) avisoFlotante(await r.text(), true);
+  };
+  const boton = (texto, cls, seguir) => { const b = h('button', {class: 'btn peq ' + cls, type: 'button', text: texto, onclick: () => decidir(seguir)}); b.disabled = resuelta; return b; };
+  return h('article', {class: 'msg sistema pausa-gasto'},
+    h('div', {class: 'quien'}, h('span', {text: e.tarea ? 'Tope de la tarea' : 'Presupuesto'}), h('time', {text: hora(e.ts)})),
+    h('p', {class: 'txt', text: `${e.tarea ? 'Esta tarea llegó a su tope' : `Presupuesto agotado (${g.estimado ? '≈ ' : ''}${usd(g.usd)} · ${miles(g.tokens_in + g.tokens_out)} tokens)`}. Las órdenes nuevas están en pausa.${resuelta ? (e.resuelta ? ' → Sigue.' : ' → Detenido.') : ''}`}),
+    h('div', {class: 'fila-btn'}, boton(e.tarea ? 'Seguir (otro tramo)' : 'Seguir (+50 %)', 'pri', true), boton('Detener', 'pel', false)));
+}
+/* informe hoy / semana para la pestaña Sistema */
+const GASTO = {datos: null, t: 0};
+/** El trabajo de hoy de cada puesto (tokens), relativo al que más hizo: decide el tamaño de su planeta. Se refresca como mucho cada 15 s. */
+let trabajoT = 0;
+async function cargarTrabajo(fuerza = false) {
+  if (!fuerza && Date.now() - trabajoT < 15000) return;
+  trabajoT = Date.now();
+  try { GASTO.datos = await (await fetch('/api/gasto')).json(); } catch { return; }
+  const por = GASTO.datos?.hoy?.por_agente ?? {}, max = Math.max(1, ...cfg.agentes.map(a => por[a.id]?.tokens ?? 0));
+  for (const a of cfg.agentes) M.trabajo.set(a.id, (por[a.id]?.tokens ?? 0) / max);
+}
+async function cargarInforme() {
+  if (Date.now() - GASTO.t < 3000) return;
+  GASTO.t = Date.now();
+  try { GASTO.datos = await (await fetch('/api/gasto')).json(); } catch (e) { return; }
+  if (moduloVisible('sis')) renderSistema();
+}
+function cajaGasto() {
+  const d = GASTO.datos, caja = h('div', {class: 'sis-caja sis-proc sis-gasto'}, cabCaja('GASTO', d ? `hoy ${usd(d.hoy.total.usd)} · 7 días ${usd(d.semana.total.usd)}` : ''));
+  if (!d) { caja.append(h('p', {class: 'vacio cargando', text: 'Cargando…'})); cargarInforme(); return caja; }
+  const tabla = (titulo, clave, nombreDe) => {
+    const filas = Object.entries(d.total[clave]).sort((a, b) => b[1].usd - a[1].usd || b[1].tokens - a[1].tokens);
+    const celda = x => x ? `${x.estimado ? '≈ ' : ''}${usd(x.usd)} · ${miles(x.tokens)}` : '—';
+    const periodos = [d.hoy, d.semana, d.mes, d.total];
+    return h('table', {class: 'sis-tabla'}, h('thead', {}, h('tr', {}, ...[titulo, 'HOY', '7 DÍAS', '30 DÍAS', 'TOTAL'].map(x => h('th', {text: x})))),
+      h('tbody', {}, ...(filas.length ? filas.map(([k, v]) => h('tr', {}, h('td', {text: nombreDe(k)}), h('td', {class: 'num', text: celda(d.hoy[clave][k])}), ...periodos.slice(1).map(p => h('td', {class: 'num', text: celda(p[clave][k])})))) : [h('tr', {}, h('td', {colspan: '5', class: 'mute', text: 'sin llamadas todavía'}))])));
+  };
+  caja.append(tabla('AGENTE', 'por_agente', k => cfg.porId.get(k)?.nombre ?? k), tabla('SESIÓN', 'por_sesion', k => d.sesiones[k] ?? k));
+  return caja;
+}
+
+/* ---------- adjuntar .md / .txt y vista previa del borrador ---------- */
+const MAX_ADJUNTO = 200 * 1024;
+async function adjuntar(archivos) {
+  for (const f of archivos) {
+    if (!/\.(md|txt)$/i.test(f.name)) { avisoFlotante(`«${f.name}»: solo se adjuntan .md o .txt`, true); continue; }
+    if (f.size > MAX_ADJUNTO) { avisoFlotante(`«${f.name}» pesa más de 200 KB`, true); continue; }
+    const texto = await f.text(), t = $('txt');
+    if (texto.includes('\0')) { avisoFlotante(`«${f.name}» no es un archivo de texto`, true); continue; }
+    const sep = t.value && !t.value.endsWith('\n') ? '\n\n' : '';
+    t.setRangeText(`${sep}--- ${f.name} ---\n${texto.trim()}\n--- fin de ${f.name} ---\n`, t.selectionStart, t.selectionEnd, 'end');
+  }
+  verBorrador(!$('borrador').hidden);
+}
+function verBorrador(v) {
+  const b = $('borrador'), t = $('txt');
+  b.hidden = !v; t.hidden = v; $('ver-md').setAttribute('aria-pressed', String(v));
+  if (v) { b.replaceChildren(md(t.value || '*(borrador vacío)*')); b.focus(); } else t.focus();
+}
+$('adj').addEventListener('click', () => $('adj-file').click());
+$('adj-file').addEventListener('change', async ev => { await adjuntar([...ev.target.files]); ev.target.value = ''; });
+$('ver-md').addEventListener('click', () => verBorrador($('borrador').hidden));
+$('form').addEventListener('keydown', ev => {
+  if (ev.ctrlKey && ev.shiftKey && ev.key.toLowerCase() === 'v') { ev.preventDefault(); verBorrador($('borrador').hidden); }
+});
+const conArchivos = ev => ev.dataTransfer?.types.includes('Files');
+addEventListener('dragover', ev => { // sin esto, soltar un archivo fuera del chat haría navegar a la ventana
+  if (!conArchivos(ev)) return;
+  ev.preventDefault(); ev.dataTransfer.dropEffect = ev.target.closest?.('#m-chat') ? 'copy' : 'none';
+});
+addEventListener('drop', ev => {
+  if (!conArchivos(ev)) return;
+  ev.preventDefault();
+  if (ev.target.closest?.('#m-chat')) adjuntar([...ev.dataTransfer.files]);
+});
+
+/* ---------- arrastrar desde el Explorador (ventana propia): pega la ruta; con Shift, el contenido de un .md/.txt ---------- */
+function insertar(texto) {
+  const t = $('txt');
+  const sep = t.selectionStart > 0 && !/\s$/.test(t.value.slice(0, t.selectionStart)) ? ' ' : '';
+  t.setRangeText(sep + texto, t.selectionStart, t.selectionEnd, 'end');
+}
+window.__soltar = d => {
+  const zona = $('soltar');
+  if (d.fase !== 'suelta') { zona.hidden = d.fase !== 'entra'; if (!zona.hidden) mostrarModulo('chat'); return; }
+  zona.hidden = true;
+  if (!activa || !d.rutas.length) return;
+  mostrarModulo('chat'); verBorrador(false);
+  const pegar = [];
+  for (const x of d.rutas) {
+    if (x.contenido !== undefined) insertar(`\n--- ${x.nombre} ---\n${x.contenido.trim()}\n--- fin de ${x.nombre} ---\n`);
+    else { S.rutas.add(x.ruta); pegar.push(/\s/.test(x.ruta) ? `\`${x.ruta}\`` : x.ruta); }
+  }
+  if (pegar.length) insertar(pegar.join('\n'));
+  $('txt').focus();
+};
+
+/* ---------- logs e inspector ---------- */
+function addLog(id, fila) {
+  let l = S.logs.get(id); if (!l) S.logs.set(id, l = []);
+  l.push(fila); if (l.length > 2000) l.shift();
+  if (esActiva() && S.sel === id && !S.doc && pasaFiltro(fila)) anexarFila(fila);
+}
+function rangoFiltro() {
+  const o = S.filtro && S.ordenes.get(S.filtro);
+  return o ? [o.t0 - 50, o.t1 ? o.t1 + 400 : Infinity] : null;
+}
+function pasaFiltro(f) { const r = rangoFiltro(); return !r || (f.ts >= r[0] && f.ts <= r[1]); }
+function filaDom(f) {
+  const d = h('div', {class: 'fila ' + f.k + (f.k === 'res' ? (f.ok ? ' ok' : ' no') : '')});
+  if (f.k === 'tool') d.append(h('span', {text: '▸ ' + f.nombre + '  '}), h('span', {class: 'det', text: f.texto}));
+  else if (f.k === 'orden') d.textContent = '⇢ ORDEN  ' + f.texto;
+  else if (f.k === 'emit') d.textContent = `⇢ a ${nombre(f.para)}  ${f.texto}`;
+  else if (f.k === 'cuenta' || f.k === 'rot') d.textContent = (f.k === 'rot' ? '⚡ ' : '◆ ') + f.texto;
+  else if (f.k === 'res') d.textContent = (f.ok ? '✓ RESULTADO  ' : '✗ FALLO  ') + f.texto;
+  else d.textContent = f.texto;
+  return d;
+}
+function anexarFila(f) {
+  const box = $('i-flujo'), pegado = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.append(filaDom(f));
+  while (box.childElementCount > 600) box.firstElementChild.remove();
+  if (pegado) box.scrollTop = box.scrollHeight;
+}
+function pintarCabInsp() {
+  const p = $('i-est');
+  const pw = $('i-pw');
+  if (S.doc) { $('i-nom').textContent = S.doc.nombre; $('i-nom').style.removeProperty('--c'); $('i-mod').textContent = S.doc.ruta; p.hidden = true; pw.hidden = true; return; }
+  const a = agenteDe(S.sel); if (!a) return;
+  pw.hidden = S.sel === 'dev' || a.id === cfg.director || !cfg.porId.has(a.id);
+  pw.textContent = a.activo ? 'Apagar' : 'Encender'; pw.dataset.e = a.activo ? 'on' : 'off'; pw.title = a.activo ? 'Apagar este agente: el Director dejará de verlo' : 'Encender este agente';
+  $('i-nom').textContent = a.nombre; $('i-nom').style.setProperty('--c', colorOk(a.color));
+  $('i-mod').textContent = `${a.modelo} · ${a.rol || (a.id === cfg.director ? 'orquesta y responde' : '')}`;
+  const e = S.sel === 'dev' ? ({arrancando: 'pensando', listo: 'listo', caido: 'fallo'}[S.dev?.estado] ?? 'inactivo') : (S.est.get(S.sel) ?? 'inactivo');
+  p.hidden = false; p.textContent = e.replace('_', ' '); p.dataset.e = e;
+}
+function vistaCodigo(texto) {
+  const lineas = texto.replace(/\r\n?/g, '\n').split('\n'); if (lineas.at(-1) === '') lineas.pop();
+  const tope = lineas.slice(0, 20000);
+  return h('div', {class: 'codigo'}, h('pre', {class: 'nums', 'aria-hidden': 'true', text: tope.map((_, i) => i + 1).join('\n')}),
+    h('pre', {class: 'cod', text: tope.join('\n') + (lineas.length > tope.length ? '\n… (recortado a 20 000 líneas)' : '')}));
+}
+function vistaDoc(doc) {
+  if (doc.tipo === 'nota' || (doc.tipo === 'archivo' && /\.(md|markdown)$/i.test(doc.ruta))) return lectorMd(doc);
+  if (doc.tipo === 'archivo') return vistaCodigo(doc.texto);
+  if (doc.tipo === 'diff') {
+    const caja = h('div', {class: 'diff'});
+    const lineas = doc.texto.replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(0, 4000);
+    if (!doc.texto.trim()) caja.append(h('div', {class: 'meta', text: 'Sin diferencias.'}));
+    let n = 0; // las primeras 60 líneas cambiadas entran escalonadas; el resto aparece ya puesto
+    for (const l of lineas) {
+      const cl = l.startsWith('+++') || l.startsWith('---') || l.startsWith('diff ') || l.startsWith('index ') ? 'meta'
+        : l.startsWith('@@') ? 'hunk' : l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
+      const fila = h('div', {class: cl, text: l || ' '});
+      if ((cl === 'add' || cl === 'del') && n < 60) { fila.classList.add('an'); fila.style.setProperty('--i', String(n++)); }
+      caja.append(fila);
+    }
+    return caja;
+  }
+  return h('div', {class: 'doc', text: doc.texto});
+}
+function renderInsp() {
+  pintarCabInsp();
+  const fl = $('i-filtro'), box = $('i-flujo'); box.replaceChildren();
+  fl.hidden = !S.filtro || !!S.doc;
+  if (S.doc) { box.append(vistaDoc(S.doc)); box.scrollTop = 0; return; }
+  if (S.filtro) {
+    fl.replaceChildren(h('span', {text: `Solo la orden #${S.filtro}`}),
+      h('button', {class: 'x', type: 'button', 'aria-label': 'Quitar filtro', text: '×', onclick: () => { S.filtro = null; renderInsp(); }}));
+  }
+  const filas = (S.logs.get(S.sel) ?? []).filter(pasaFiltro).slice(-600);
+  if (!filas.length) box.append(h('div', {class: 'fila', text: 'Sin actividad registrada todavía.'}));
+  for (const f of filas) box.append(filaDom(f));
+  box.scrollTop = S.filtro ? 0 : box.scrollHeight;
+}
+const mostrarInsp = () => mostrarModulo('insp');
+function abrirInspector(id, ordenId = null) {
+  S.sel = id; S.filtro = ordenId; S.doc = null; mostrarInsp();
+  if (M.ok) M.enfocar(id === 'dev' ? null : id);
+  renderInsp();
+}
+async function mostrarDoc(tipo, nombreArch, ruta, respuesta) {
+  let texto;
+  try { texto = await respuesta; } catch (e) { texto = 'No se pudo abrir.'; }
+  S.sel = null; S.filtro = null; S.doc = {tipo, nombre: nombreArch, ruta, texto};
+  if (M.ok) M.enfocar(null);
+  mostrarInsp(); renderInsp();
+}
+const leerTexto = async r => r.ok ? r.text() : r.status === 415 ? 'Archivo binario: no se puede mostrar.' : r.status === 413 ? 'Archivo de más de 500 KB: no se muestra.' : `No se pudo abrir (${r.status}).`;
+const abrirDoc = (n, ruta) => mostrarDoc('texto', n, ruta, fetch(url('/memoria/archivo?ruta=' + encodeURIComponent(ruta))).then(leerTexto));
+const abrirArchivo = (n, ruta) => { if (M.ok && M.sector === 'archivos') CONST?.enfocarRuta(ruta); return mostrarDoc('archivo', n, ruta, fetch(url('/archivo?ruta=' + encodeURIComponent(ruta))).then(leerTexto)); };
+/* Un .md abierto desde la constelación (cualquier proyecto de la bóveda, no solo la carpeta de la pestaña). */
+const abrirNota = (ruta, nombreArch) => mostrarDoc('nota', nombreArch, ruta, fetch('/api/constelacion/archivo?ruta=' + encodeURIComponent(ruta)).then(r => r.ok ? r.json().then(d => d.texto) : leerTexto(r)));
+/** «Adjuntar al Director»: solo la ruta en el chat, igual que arrastrar el archivo. Nada más de la constelación llega al prompt. */
+function adjuntarRuta(ruta) {
+  if (!activa) return;
+  mostrarModulo('chat'); verBorrador(false);
+  S.rutas.add(ruta); insertar(/\s/.test(ruta) ? `\`${ruta}\`` : ruta); $('txt').focus();
+}
+/** Vuela a un sector y hace `f` al aterrizar (si se llamara antes, el aterrizaje pisaría la cámara). */
+function alLlegar(sector, f) {
+  if (!M.ok) return;
+  M.irASector(sector);
+  const t0 = Date.now(), mirar = () => {
+    const lista = M.sector === sector && !M.vuelo && !!constelacionDe(sector)?.estado.datos;
+    if (lista) f(); else if (M.sector === sector && Date.now() - t0 < 20000) setTimeout(mirar, 120);
+  };
+  mirar();
+}
+/** Puente Historial → Archivos: enciende lo que tocó una conversación (o va a una sola nota). */
+const absDeSesion = r => /^([a-z]:|\\\\)/i.test(r) ? r : `${activa.carpeta}\\${r}`;
+/** Rutas que los agentes de esta pestaña tocaron hoy (lo mismo que alimenta «Cambios»). */
+const tocadosHoy = () => activa ? [...S.toques.values()].filter(t => t.ts >= new Date().setHours(0, 0, 0, 0)).map(t => absDeSesion(t.ruta)) : [];
+/** «Qué tocó el agente en esta tarea»: enciende en Archivos solo lo de esa conversación. */
+async function verConversacionEn3D() {
+  const c = await EPIS?.conversacion(activa?.conversacion);
+  if (c?.archivos.length) verArchivos(c.archivos, c.t);
+  else avisoFlotante('Esta conversación todavía no tocó archivos.');
+}
+function verArchivos(rutas, titulo, una = false) {
+  alLlegar('archivos', () => {
+    if (una) { if (!CONST.enfocarRuta(rutas[0])) abrirArchivo(rutas[0].split('\\').pop(), rutas[0]); return; }
+    const n = CONST.resaltar(rutas, titulo);
+    avisoFlotante(n ? `Encendidas ${n} de ${rutas.length} (las que son notas .md de la bóveda).` : 'Esos archivos no son notas .md de la bóveda.', !n);
+  });
+}
+/** Puente Archivos → Historial: botón en la ficha de una nota, visible solo si alguna conversación la tocó. */
+function botonHistorial(ruta) {
+  const b = h('button', {type: 'button', class: 'c-btn', hidden: ''});
+  EPIS?.conversacionesDe(ruta).then(v => {
+    if (!v.length) return;
+    b.hidden = false; b.textContent = `En el historial (${v.length})`; b.title = v.slice(0, 5).map(c => c.t).join('\n');
+    b.onclick = () => alLlegar('historial', () => EPIS.enfocarConversacion(v.at(-1).id));
+  });
+  return [b];
+}
+/** .md formateado en el inspector, con [[wikilinks]] navegables y la opción de ver el código. */
+function lectorMd(doc) {
+  const cuerpo = h('div', {class: 'lector-cuerpo'});
+  const formateado = () => {
+    // Los enlaces relativos [texto](otra.md) pierden su href al sanear: se pasan a [[wikilink]] (fuera de bloques de código).
+    const fuente = sinCabecera(doc.texto).split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g)
+      .map((t, i) => i % 2 ? t : t.replace(/\[([^\]\n]+)\]\((?!https?:|mailto:)([^)\n]+?\.md)(#[^)\n]*)?\)/gi, (_, x, d) => `[[${d.replace(/%20/g, ' ')}|${x}]]`)).join('');
+    const el = md(fuente), nodos = [], w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (w.nextNode()) if (w.currentNode.nodeValue.includes('[[') && !w.currentNode.parentElement.closest('pre,code,a')) nodos.push(w.currentNode);
+    for (const n of nodos) {
+      const partes = n.nodeValue.split(/!?\[\[([^\]\n]+)\]\]/g);
+      if (partes.length < 2) continue;
+      n.replaceWith(...partes.map((t, i) => i % 2 === 0 ? t : h('button', {type: 'button', class: 'wl', title: t.split('|')[0], text: t.split('|')[1] ?? t, onclick: () => seguirEnlace(t, doc.ruta)})));
+    }
+    return el;
+  };
+  const poner = codigo => {
+    doc.codigo = codigo;
+    cuerpo.replaceChildren(codigo ? vistaCodigo(doc.texto) : formateado());
+    for (const b of barra.querySelectorAll('[data-v]')) b.setAttribute('aria-pressed', String((b.dataset.v === 'codigo') === codigo));
+  };
+  const b = (texto, extra, f) => h('button', {type: 'button', class: 'btn peq', text: texto, onclick: f, ...extra});
+  const barra = h('div', {class: 'lector-barra'}, b('Vista', {'data-v': 'vista'}, () => poner(false)), b('Código', {'data-v': 'codigo'}, () => poner(true)),
+    h('span', {class: 'lector-hueco'}), b('Adjuntar al Director', {}, () => adjuntarRuta(doc.ruta)), ...accionesDoc(doc));
+  const raizDoc = h('div', {class: 'lector'}, barra, cuerpo);
+  poner(!!doc.codigo);
+  return raizDoc;
+}
+/** El botón de Obsidian (o del programa por defecto) en el lector. */
+const accionesDoc = doc => CONST ? [CONST.botonObsidian(doc.ruta, 'btn peq')] : [];
+/** Clic en un [[wikilink]]: abre la nota destino y, si está en la constelación, la cámara va a su estrella. */
+function seguirEnlace(texto, desde) {
+  const destino = CONST?.resolver(texto, desde);
+  if (!destino) { avisoFlotante(`No encontré «${texto.split('|')[0]}». Entra en la constelación de Archivos para cargar la bóveda.`, true); return; }
+  if (M.ok && M.sector === 'archivos') CONST.enfocarRuta(destino);
+  abrirNota(destino, destino.split('\\').pop());
+}
+const abrirDiff = (ruta) => mostrarDoc('diff', ruta, ruta, fetch(url('/diff?ruta=' + encodeURIComponent(ruta))).then(leerTexto));
+function cerrarInspector() {
+  S.sel = null; S.filtro = null; S.doc = null;
+  ocultarInsp();
+  if (M.ok) M.enfocar(null);
+}
+$('i-x').addEventListener('click', cerrarInspector);
+$('i-pw').addEventListener('click', () => { const a = cfg.porId.get(S.sel); if (a) alternarPuesto(a.id, !a.activo); });
+
+/* ---------- bitácora de órdenes ---------- */
+const bit = $('bit'), tip = $('tip');
+function mostrarTip(ev, o) {
+  tip.hidden = false;
+  tip.textContent = `#${o.id} → ${nombre(o.para)}${o.t1 ? (o.ok ? '  ✓' : o.cancelada ? '  (cancelada)' : '  ✗') : '  …en curso'}\n${recortar(o.texto, 420)}`;
+  tip.style.left = Math.min(ev.clientX + 14, innerWidth - 360) + 'px';
+  tip.style.top = Math.max(8, ev.clientY - tip.offsetHeight - 12) + 'px';
+}
+function pintarBit() {
+  S.sucio = false;
+  const W = bit.clientWidth, H = bit.clientHeight;
+  bit.replaceChildren();
+  if (!W || !H || !cfg.director) return;
+  $('bitacora').querySelector('.esq-carriles')?.remove();
+  if (!S.cargado) { // carriles con barras, sin datos todavía
+    for (let i = 0; i < 4; i++) { s('rect', {class: 'esq-svg', x: 12, y: 22 + i * 36, width: 70, height: 9, rx: 3}, bit); s('rect', {class: 'esq-svg', x: 110 + i * 40, y: 22 + i * 36, width: Math.max(40, W * ANCHOS[i] / 200), height: 9, rx: 3}, bit); }
+    return;
+  }
+  if (!S.ordenes.size && !S.avisos.length) { // sin nada que mostrar: un mensaje centrado, no «una fila del Director»
+    const t = s('text', {x: W / 2, y: H / 2, class: 'sin-ordenes', 'text-anchor': 'middle', 'dominant-baseline': 'middle'}, bit);
+    t.textContent = 'Sin órdenes todavía. Cada orden del director aparecerá aquí como un trazo.';
+    return;
+  }
+  const carriles = [cfg.director, ...cfg.agentes.filter(a => a.activo && a.id !== cfg.director).map(a => a.id)];
+  const top = 22, alto = (H - top - 4) / carriles.length, Y = i => top + (i + .5) * alto;
+  const PL = 104, PR = 14, ahora = Date.now();
+  const ords = [...S.ordenes.values()].filter(o => carriles.includes(o.para)), avisos = S.avisos;
+  carriles.forEach((id, i) => {
+    s('line', {x1: PL - 8, x2: W - PR, y1: Y(i), y2: Y(i), class: 'carril'}, bit);
+    const t = s('text', {x: 12, y: Y(i), class: 'carril-n'}, bit); t.textContent = nombre(id);
+  });
+  if (!ords.length && !avisos.length) return; // órdenes de agentes que ya no están en el equipo
+  const t0 = Math.min(...ords.map(o => o.t0), ...avisos.map(a => a.ts)), span = Math.max(ahora - t0, 20000);
+  const X = t => PL + (t - t0) / span * (W - PL - PR);
+  const paso = [5, 10, 30, 60, 120, 300, 600, 1800, 3600].map(x => x * 1000).find(x => span / x <= 10) ?? 7200000;
+  for (let t = 0; t <= span; t += paso) {
+    s('line', {x1: X(t0 + t), x2: X(t0 + t), y1: top, y2: H, class: 'rej'}, bit);
+    const l = s('text', {x: X(t0 + t) + 3, y: top - 6, class: 'rej-n'}, bit);
+    l.textContent = '+' + (t >= 60000 ? t / 60000 + 'm' : t / 1000 + 's');
+  }
+  const idx = id => carriles.indexOf(id);
+  for (const o of ords) {
+    const a = cfg.porId.get(o.para), c = colorOk(a?.color), yd = Y(0), ya = Y(idx(o.para));
+    const x0 = X(o.t0), x1 = Math.max(X(o.t1 ?? ahora), x0 + 12), g = s('g', {class: 'orden-g'}, bit);
+    // La bitácora se repinta cada 300 ms: el retardo negativo hace que la animación siga donde iba.
+    const edad = Math.max(0, ahora - o.t0);
+    if (edad < 600) {
+      g.classList.add('nueva'); g.style.animationDelay = `-${edad}ms`;
+      const luz = s('rect', {x: PL - 8, y: ya - alto / 2, width: Math.max(0, W - PL - PR + 8), height: alto, fill: c, class: 'destello'}, g);
+      luz.style.animationDelay = `-${edad}ms`;
+    }
+    const hit = s('rect', {x: x0 - 4, y: Math.min(yd, ya) - 4, width: x1 - x0 + 12, height: Math.abs(ya - yd) + 8, class: 'hit'}, g);
+    s('path', {d: `M${x0} ${yd} C${x0} ${(yd + ya) / 2} ${x0 + 12} ${(yd + ya) / 2} ${x0 + 12} ${ya}`, class: 'trazo'}, g);
+    s('rect', {x: x0 + 12, y: ya - 3, width: Math.max(2, x1 - x0 - 12), height: 6, rx: 2, fill: c, class: 'barra'}, g);
+    if (o.t1) s('circle', {cx: x1, cy: ya, r: 4.5, class: o.ok ? 'fin-ok' : 'fin-no'}, g);
+    else s('circle', {cx: x1, cy: ya, r: 4, class: 'cabeza'}, g);
+    hit.addEventListener('mousemove', ev => mostrarTip(ev, o));
+    hit.addEventListener('mouseleave', () => { tip.hidden = true; });
+    hit.addEventListener('click', () => abrirInspector(o.para, o.id));
+  }
+  // rotación de cuentas: una marca vertical con el motivo («cuenta A agotada → sigue con B»)
+  for (const a of avisos) {
+    const x = X(a.ts), g = s('g', {class: 'rot-g'}, bit);
+    s('line', {x1: x, x2: x, y1: top - 2, y2: H - 2, class: 'rot-l'}, g);
+    s('rect', {x: x - 6, y: top - 2, width: 12, height: H - top, class: 'hit'}, g);
+    const t = s('text', {x: Math.min(x + 4, W - 150), y: top + 10, class: 'rot-n'}, g); t.textContent = '⚡ ' + recortar(a.texto, 38);
+    g.addEventListener('mousemove', ev => { tip.hidden = false; tip.textContent = a.texto; tip.style.left = Math.min(ev.clientX + 14, innerWidth - 360) + 'px'; tip.style.top = Math.max(8, ev.clientY - tip.offsetHeight - 12) + 'px'; });
+    g.addEventListener('mouseleave', () => { tip.hidden = true; });
+  }
+}
+setInterval(() => { if (activa && ([...S.ordenes.values()].some(o => !o.t1) || S.sucio)) pintarBit(); }, 300);
+new ResizeObserver(() => pintarBit()).observe($('bitacora'));
+
+/* ---------- historial de conversaciones: tarjeta de reanudar, título, mensajes anteriores y la lista ---------- */
+const pedir = (ruta, metodo = 'GET', cuerpo) => fetch(ruta, {method: metodo, ...(cuerpo && {headers: {'content-type': 'application/json'}, body: JSON.stringify(cuerpo)})});
+async function oAviso(r) { if (!r.ok) avisoFlotante((await r.text()) || `Error ${r.status}`, true); return r.ok; }
+
+function tarjetaInterrumpida(e) {
+  const decidir = async accion => { await oAviso(await pedir(url('/' + accion), 'POST')); };
+  return h('article', {class: 'llamada interrumpida', 'aria-label': 'Trabajo interrumpido'},
+    h('p', {class: 'int-tit', text: 'Se interrumpió al cerrar Lince'}),
+    e.pedido ? h('p', {class: 'll-resumen', text: e.pedido}) : '',
+    h('ul', {class: 'int-ordenes'}, ...(e.ordenes.length ? e.ordenes.map(o => h('li', {}, h('strong', {text: nombre(o.para) + ': '}), o.texto))
+      : [h('li', {text: 'El director estaba preparando su respuesta.'})])),
+    e.cola?.length ? h('p', {class: 'll-meta', text: `${e.cola.length} mensaje(s) en cola`}) : '',
+    h('div', {class: 'int-botones'},
+      h('button', {class: 'btn peq pri', type: 'button', text: 'Reanudar', onclick: () => decidir('reanudar')}),
+      h('button', {class: 'btn peq pel', type: 'button', text: 'Descartar', onclick: () => decidir('descartar')})));
+}
+
+async function nuevaConversacion(o) {
+  if (ocupada(o) && !(await confirmar('Nueva conversación', `«${o.nombre}» tiene una tarea en curso. Empezar otra la cancela.`, 'Cancelar tarea y empezar'))) return;
+  if (ocupada(o)) await pedir(`/api/sesiones/${o.id}/cancelar`, 'POST');
+  const r = await pedir(`/api/sesiones/${o.id}/conversacion`, 'POST');
+  if (await oAviso(r)) { o.conversacion = (await r.json()).conversacion; if (moduloVisible('hist')) cargarHistorial(); }
+}
+
+/* título de la conversación en la cabecera del chat */
+async function cargarTitulo() {
+  const o = activa; if (!o?.conversacion) { $('chat-cab').hidden = true; return; }
+  let d;
+  try { d = await (await pedir(`/api/historial/${o.conversacion}`)).json(); } catch { return; }
+  if (activa !== o || d.id !== o.conversacion || $('chat-cab').querySelector('input')) return;
+  $('chat-cab').hidden = !d.titulo;
+  $('chat-titulo').textContent = d.titulo;
+}
+/** Cambia un texto por un campo; Enter o salir guarda, Esc no. */
+function editarEnSitio(el, valor, guardar) {
+  const inp = h('input', {type: 'text', value: valor, maxlength: '100', 'aria-label': 'Título de la conversación'});
+  el.hidden = true; el.after(inp); inp.focus(); inp.select();
+  let hecho = false;
+  const fin = async si => {
+    if (hecho) return; hecho = true;
+    const v = inp.value.trim(); inp.remove(); el.hidden = false;
+    if (si && v && v !== valor) await guardar(v);
+  };
+  inp.addEventListener('keydown', ev => { ev.stopPropagation(); if (ev.key === 'Enter') fin(true); else if (ev.key === 'Escape') fin(false); });
+  inp.addEventListener('blur', () => fin(true));
+  for (const t of ['click', 'dblclick']) inp.addEventListener(t, ev => ev.stopPropagation());
+}
+async function titular(id, titulo) {
+  if (!(await oAviso(await pedir(`/api/historial/${id}`, 'PATCH', {titulo})))) return;
+  cargarTitulo(); if (moduloVisible('hist')) cargarHistorial();
+}
+const editarTitulo = () => editarEnSitio($('chat-titulo'), $('chat-titulo').textContent, t => titular(activa.conversacion, t));
+$('chat-titulo').addEventListener('dblclick', editarTitulo);
+$('chat-titulo').addEventListener('keydown', ev => { if (ev.key === 'F2' || ev.key === 'Enter') editarTitulo(); });
+
+/* mensajes anteriores: se piden al llegar arriba y se anteponen */
+function pintarAnteriores() {
+  msgs.querySelector('.anteriores')?.remove();
+  if (S.hayAntes) msgs.prepend(h('button', {class: 'btn peq anteriores', type: 'button', text: 'Cargar mensajes anteriores', onclick: cargarAnteriores}));
+}
+let cargandoAntes = false;
+async function cargarAnteriores() {
+  const o = activa; if (cargandoAntes || !o || !o.S.hayAntes || o.S.primerN === null) return;
+  cargandoAntes = true;
+  try {
+    const estado = o.S, r = await pedir(`/api/sesiones/${o.id}/anteriores?antes=${estado.primerN}`);
+    if (!(await oAviso(r))) return;
+    const d = await r.json();
+    if (o.S !== estado) return; // se reconectó mientras tanto
+    const viejo = {id: o.id, nombre: o.nombre, S: nuevoEstado()};
+    for (const e of d.eventos) procesar(viejo, {...e, sesion: o.id});
+    const v = viejo.S;
+    for (const x of v.ordenes.values()) if (!x.t1) Object.assign(x, {t1: x.t0, ok: false, cancelada: true});
+    estado.chat = v.chat.concat(estado.chat);
+    for (const k of ['ordenes', 'pruebas', 'toques']) for (const [id, x] of v[k]) if (!estado[k].has(id)) estado[k].set(id, x);
+    for (const [id, l] of v.logs) estado.logs.set(id, l.concat(estado.logs.get(id) ?? []));
+    estado.primerN = v.primerN ?? estado.primerN;
+    estado.hayAntes = d.mas && d.eventos.length > 0;
+    estado.sucio = true;
+    if (activa === o) {
+      const alto = msgs.scrollHeight, arriba = msgs.scrollTop;
+      msgs.replaceChildren(); for (const e of estado.chat) addChat(e, false);
+      pintarAnteriores();
+      msgs.scrollTop = msgs.scrollHeight - alto + arriba;
+    }
+  } finally { cargandoAntes = false; }
+}
+msgs.addEventListener('scroll', () => { if (leyendoArriba && msgs.scrollTop < 30 && msgs.scrollHeight > msgs.clientHeight) cargarAnteriores(); });
+
+/* la lista */
+const HIST = {filas: [], previa: null, turno: 0};
+const proyecto = c => c.split(/[\\/]+/).filter(Boolean).at(-1) ?? c;
+function grupoDe(ms) {
+  const dia = t => new Date(t).setHours(0, 0, 0, 0), dias = Math.round((dia(Date.now()) - dia(ms)) / 86400000);
+  return dias <= 0 ? 'Hoy' : dias === 1 ? 'Ayer' : dias < 7 ? 'Esta semana' : 'Anteriores';
+}
+async function cargarHistorial() {
+  const turno = ++HIST.turno;
+  if (!$('hist-lista').childElementCount) $('hist-lista').append(esqueleto('esq-filas esq-hist', 8));
+  const q = new URLSearchParams({q: $('hist-buscar').value, carpeta: $('hist-carpeta').value});
+  let d;
+  try { d = await (await pedir('/api/historial?' + q)).json(); } catch { $('hist-lista').replaceChildren(h('p', {class: 'vacio', text: 'No se pudo leer el historial.'})); return; }
+  if (turno !== HIST.turno) return;
+  HIST.filas = d.conversaciones;
+  const sel = $('hist-carpeta'), elegido = sel.value;
+  sel.replaceChildren(h('option', {value: '', text: 'Todos los proyectos'}), ...d.carpetas.map(c => h('option', {value: c, title: c, text: proyecto(c)})));
+  sel.value = elegido;
+  pintarHistorial();
+}
+function pintarHistorial() {
+  const caja = $('hist-lista'), foco = document.activeElement?.closest?.('.hist-fila')?.dataset.id;
+  caja.replaceChildren();
+  if (!HIST.filas.length) { caja.append(h('p', {class: 'vacio', text: $('hist-buscar').value ? 'Nada coincide con la búsqueda.' : 'Aún no hay conversaciones.'})); return; }
+  let grupo = '', ul;
+  for (const f of HIST.filas) {
+    const g = grupoDe(f.actualizada);
+    if (g !== grupo) { grupo = g; ul = h('ul', {class: 'hist-grupo'}); caja.append(h('h2', {text: g}), ul); }
+    const cuando = new Date(f.actualizada);
+    const hhmm = grupo === 'Hoy' || grupo === 'Ayer' ? cuando.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit', hour12: false}) : cuando.toLocaleDateString('es-CL', {day: '2-digit', month: '2-digit'});
+    const interrumpida = f.estado === 'interrumpida';
+    const titulo = h('span', {class: 'hist-tit', text: f.titulo || '(sin título)'});
+    const fila = h('button', {class: 'hist-fila' + (f.abierta ? ' abierta' : ''), type: 'button', 'data-id': f.id, title: `${f.carpeta}\nDoble clic o Enter: abrir · Supr: borrar`},
+      h('span', {class: 'hist-l1'}, interrumpida ? h('i', {class: 'hist-punto', role: 'img', 'aria-label': 'interrumpida', title: 'Quedó interrumpida'}) : '', titulo),
+      h('span', {class: 'hist-l2', text: `${proyecto(f.carpeta)} · ${hhmm} · ${f.mensajes} msj · ${usd(f.costo_usd)}${f.abierta ? ' · abierta' : ''}`}));
+    fila.addEventListener('click', ev => { if (ev.detail < 2) previsualizar(f.id); });
+    fila.addEventListener('dblclick', () => abrirConversacion(f.id));
+    fila.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); abrirConversacion(f.id); }
+      else if (ev.key === 'Delete') { ev.preventDefault(); borrarConversacion(f); }
+    });
+    const menu = h('div', {class: 'menu hist-menu', role: 'menu', hidden: ''},
+      ...[['Renombrar', () => editarEnSitio(titulo, f.titulo, t => titular(f.id, t))], ['Exportar a .md', () => exportar(f)], ['Borrar', () => borrarConversacion(f)]]
+        .map(([t, fn]) => h('button', {type: 'button', role: 'menuitem', text: t, onclick: () => { menu.hidden = true; fn(); }})));
+    const mas = h('button', {class: 'x hist-mas', type: 'button', 'aria-label': `Opciones de ${f.titulo}`, 'aria-haspopup': 'menu', text: '⋯',
+      onclick: ev => { ev.stopPropagation(); const abrir = menu.hidden; for (const m of caja.querySelectorAll('.hist-menu')) m.hidden = true; menu.hidden = !abrir; }});
+    ul.append(h('li', {class: 'menu-wrap'}, fila, mas, menu));
+    if (foco === f.id) fila.focus();
+  }
+}
+document.addEventListener('click', e => { if (!e.target.closest('.hist-mas')) for (const m of document.querySelectorAll('.hist-menu')) m.hidden = true; });
+async function previsualizar(id) {
+  if (M.ok && M.sector === 'historial') EPIS?.enfocarConversacion(id);
+  const caja = $('hist-previa');
+  let d;
+  try { d = await (await pedir(`/api/historial/${id}`)).json(); } catch { return; }
+  HIST.previa = id; caja.hidden = false;
+  caja.replaceChildren(
+    h('div', {class: 'mcp-cab'}, h('span', {text: d.titulo}), h('button', {class: 'btn peq pri', type: 'button', text: 'Abrir', onclick: () => abrirConversacion(id)}),
+      h('button', {class: 'x', type: 'button', 'aria-label': 'Cerrar la vista previa', text: '×', onclick: () => { caja.hidden = true; HIST.previa = null; }})),
+    ...d.mensajes.map(m => h('p', {class: 'hist-msj ' + (m.de === 'usuario' ? 'usuario' : 'director')}, h('b', {text: m.de === 'usuario' ? 'Tú: ' : 'Director: '}), m.texto)));
+}
+function destello(id) {
+  const t = document.querySelector(`.tab[data-id="${id}"]`); if (!t) return;
+  t.classList.remove('destello'); void t.offsetWidth; t.classList.add('destello');
+  mostrarModulo('chat');
+}
+async function abrirConversacion(id) {
+  const r = await pedir(`/api/historial/${id}/abrir`, 'POST');
+  if (!(await oAviso(r))) return;
+  const d = await r.json(), v = d.sesion;
+  if (d.quita && sesiones.has(d.quita)) { // misma carpeta: la nueva ocupa el sitio de la anterior
+    const orden = [...sesiones].map(([k, o]) => k === d.quita ? null : [k, o]);
+    sesiones.clear();
+    for (const par of orden) {
+      if (par) sesiones.set(...par);
+      else { cursor.delete(v.id); sesiones.set(v.id, {id: v.id, nombre: v.nombre, carpeta: v.carpeta, veOrq: !!v.ve_orq, conversacion: v.conversacion, S: nuevoEstado()}); conectar(); }
+    }
+    if (activa?.id === d.quita) activa = null;
+  }
+  const o = añadirSesion(v);
+  o.conversacion = v.conversacion;
+  activar(o.id);
+  destello(o.id);
+  setTimeout(cargarHistorial, 300);
+}
+async function borrarConversacion(f) {
+  if (!(await oAviso(await pedir(`/api/historial/${f.id}`, 'DELETE')))) return;
+  if (HIST.previa === f.id) $('hist-previa').hidden = true;
+  const barra = $('hist-deshacer');
+  barra.querySelector('span').textContent = `Borrada «${recortar(f.titulo, 40)}»`;
+  barra.querySelector('button').onclick = async () => { barra.hidden = true; await oAviso(await pedir(`/api/historial/${f.id}/recuperar`, 'POST')); cargarHistorial(); };
+  barra.hidden = false;
+  clearTimeout(barra.tm); barra.tm = setTimeout(() => { barra.hidden = true; }, 10000);
+  cargarHistorial();
+}
+async function exportar(f) {
+  const r = await pedir(`/api/historial/${f.id}/exportar`);
+  if (!(await oAviso(r))) return;
+  const texto = await r.text();
+  const a = h('a', {href: URL.createObjectURL(new Blob([texto], {type: 'text/markdown'})), download: `${(f.titulo || 'conversacion').replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 60) || 'conversacion'}.md`});
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  try { await navigator.clipboard.writeText(texto); avisoFlotante('Exportada a .md (también copiada al portapapeles).'); }
+  catch { avisoFlotante('Exportada a .md.'); }
+}
+let tmHist = 0;
+$('hist-buscar').addEventListener('input', () => { clearTimeout(tmHist); tmHist = setTimeout(cargarHistorial, 250); });
+$('hist-carpeta').addEventListener('change', cargarHistorial);
+
+/* ---------- eventos del servidor (cada uno trae su sesión) ---------- */function procesar(o, e) {
+  const previo = S; S = o.S; // los datos van a la sesión del evento; la UI solo se toca si es la visible
+  try {
+    const vivo = Date.now() - e.ts < 3000;
+    if (e.n !== undefined && (S.primerN === null || e.n < S.primerN)) S.primerN = e.n;
+    switch (e.t) {
+      case 'historial':
+        if (e.completo) { o.S = nuevoEstado(); S = o.S; if (o === activa) reconstruir(); actualizarTab(o); }
+        S.hayAntes = e.mas; o.conversacion = e.conversacion; S.cargado = true; S.sucio = true;
+        if (esActiva()) { msgs.querySelector('.esq-chat')?.remove(); pintarAnteriores(); cargarTitulo(); }
+        break;
+      case 'reinicio': cursor.delete(o.id); conectar(); break; // otra conversación en la misma pestaña: se vuelve a leer todo
+      case 'interrumpida': chat(e, vivo); break;
+      case 'interrupcion_resuelta':
+        S.chat = S.chat.filter(x => x.t !== 'interrumpida');
+        if (esActiva()) msgs.querySelector('.interrumpida')?.remove();
+        break;
+      case 'estado':
+        if (cfg.porId.has(e.agente)) setEstado(e.agente, e.estado, e.ts);
+        if (e.agente === cfg.director && ['inactivo', 'fallo', 'necesita_ayuda'].includes(e.estado)) parcial('');
+        actualizarTab(o); break;
+      case 'chat_delta': parcial(e.texto); break;
+      case 'cola': S.cola = e.cola; if (esActiva()) pintarCola(); break;
+      case 'chat':
+        if (e.de === 'director') parcial('');
+        chat(e, vivo);
+        if (vivo && e.de === 'usuario') setTimeout(() => { if (activa === o) cargarTitulo(); if (moduloVisible('hist')) cargarHistorial(); }, 500);
+        break;
+      case 'orden': {
+        S.ordenes.set(e.orden_id, {id: e.orden_id, para: e.para, texto: e.texto, t0: e.ts, t1: null, ok: null,
+          lineas: [], n: 0, tools: [], final: '', uso: null, plegada: false, expandida: false, revisa: e.revisa ?? null});
+        S.sucio = true;
+        chat({t: 'orden', orden_id: e.orden_id, ts: e.ts}, vivo);
+        addLog(e.de, {ts: e.ts, k: 'emit', para: e.para, texto: e.texto});
+        if (cfg.porId.has(e.para)) {
+          addLog(e.para, {ts: e.ts, k: 'orden', texto: e.texto});
+          S.enVuelo.set(e.para, (S.enVuelo.get(e.para) ?? 0) + 1); vuelo(e.para);
+          if (vivo) pulso3d(e.para, AMBAR, false, e.texto.trim().split(/\s+/).slice(0, 3).join(' ').slice(0, 28));
+        }
+        break;
+      }
+      case 'resultado': {
+        const ord = S.ordenes.get(e.orden_id);
+        if (ord) { ord.t1 = e.ts; ord.ok = e.ok; ord.revertido = e.revertido ?? null; ord.cancelada = !!e.interrumpida; ord.final = e.texto ?? e.resumen ?? ''; ord.uso = e.uso ?? null; ord.cambios = e.cambios ?? null; S.sucio = true; refrescarTarjeta(ord.id, vivo); }
+        S.enVuelo.set(e.de, Math.max(0, (S.enVuelo.get(e.de) ?? 1) - 1)); vuelo(e.de);
+        // `tocado` sale cuando el agente PIDE editar, antes de que el archivo cambie: al terminar la orden se recarga de nuevo (como el dev server)
+        if (vivo && esActiva() && vistaArch() && moduloVisible('prev') && (e.escribe || e.cambios)) programarRecarga();
+        if (cfg.porId.has(e.de)) {
+          addLog(e.de, {ts: e.ts, k: 'res', ok: e.ok, texto: e.resumen});
+          if (vivo) {
+            pulso3d(e.de, e.ok ? CIAN : BERM, true, '', !e.ok);
+            if (esActiva()) { recargarMemoria(); if ((e.escribe && e.ok) || e.cambios) setTimeout(cargarCambios, 600); }
+          }
+        }
+        break;
+      }
+      case 'log': {
+        addLog(e.agente, {ts: e.ts, k: 'log', texto: e.texto});
+        if (vivo && esActiva() && M.ok) M.escribe(e.agente);
+        const o = S.ordenes.get(e.orden_id);
+        if (o) { o.lineas.push(e.texto); if (o.lineas.length > MAX_LINEAS) o.lineas.shift(); o.n++; refrescarTarjeta(o.id, vivo); }
+        break;
+      }
+      case 'herramienta': {
+        addLog(e.agente, {ts: e.ts, k: 'tool', nombre: e.nombre, texto: e.detalle});
+        if (vivo && esActiva() && M.ok) M.escribe(e.agente);
+        const o = S.ordenes.get(e.orden_id);
+        if (o && o.tools.length < MAX_TOOLS) { o.tools.push({nombre: e.nombre, detalle: e.detalle ?? ''}); refrescarTarjeta(o.id, vivo); }
+        const m = /^mcp__(.+?)__/.exec(e.nombre);
+        if (m) sinapsis(e.agente, m[1]);
+        if (m && vivo) HERR?.usar(e.agente, e.nombre);
+        break;
+      }
+      case 'memoria':
+        if (vivo) {
+          S.recientes.add(e.texto);
+          setTimeout(() => o.S.recientes.delete(e.texto), 4000);
+          avisoFlotante(`Director recordó: ${recortar(verTexto(e.texto), 140)}`);
+        }
+        if (esActiva()) recargarMemoria();
+        break;
+      case 'tests':
+        S.pruebas.set(e.run, {run: e.run, comando: e.comando, pide: e.pide, hechos: 0, total: 0, linea: '', fin: null});
+        chat({t: 'tests', run: e.run, ts: e.ts}, vivo);
+        break;
+      case 'tests_avance': {
+        const p = S.pruebas.get(e.run);
+        if (p && !p.fin) { Object.assign(p, {hechos: e.hechos, total: e.total, fallan: e.fallan ?? 0, linea: e.linea}); refrescarTests(e.run); }
+        break;
+      }
+      case 'tests_fin': {
+        const p = S.pruebas.get(e.run);
+        if (p) { p.fin = e; refrescarTests(e.run); }
+        break;
+      }
+      case 'gasto':
+        S.gasto = e.gasto;
+        if (esActiva()) pintarGasto(vivo);
+        if (vivo) { GASTO.t = 0; if (moduloVisible('sis')) cargarInforme(); cargarCuentas(); cargarTrabajo(); } // la llamada movió la ventana de cupo y el trabajo de hoy
+        break;
+      case 'presupuesto_aviso':
+        if (vivo) avisoFlotante(`«${o.nombre}»: ya va el ${Math.round((e.tarea ?? e.gasto.fraccion) * 100)} % ${e.tarea ? 'del tope de esta tarea' : 'del presupuesto'}.`, true);
+        break;
+      case 'presupuesto_pausa': {
+        chat({t: 'pausa', gasto: e.gasto, tarea: e.tarea, ts: e.ts}, vivo);
+        break;
+      }
+      case 'presupuesto_decidido': {
+        const p = S.chat.findLast(x => x.t === 'pausa');
+        if (p) p.resuelta = e.seguir;
+        if (esActiva() && p) msgs.querySelector('.pausa-gasto:last-of-type')?.replaceWith(tarjetaPausa(p));
+        break;
+      }
+      case 'tests_sin_configurar': if (vivo && esActiva()) avisoTests(e.sugerencias ?? []); break; // el agente «tests» lo dice una vez
+      case 'vista': if (vivo) vistaPedida(e); break; // el director (o otra ventana) pidió abrir algo en la vista previa
+      case 'tocado':
+        if (vivo && M.ok) {
+          const abs = /^([a-z]:|\\\\)/i.test(e.ruta) ? e.ruta : `${o.carpeta}\\${e.ruta}`;
+          CONST?.tocado(abs);
+          if ((e.accion ?? e.toque.tipo) === 'consultado') CONST?.sinapsis(abs); // lectura: rayo hasta la estrella (v27)
+        }
+        if (vivo && esActiva() && S.vista) recargarVista(e.ruta);
+        S.toques.set(e.ruta.toLowerCase(), {...e.toque, ruta: e.ruta});
+        for (const orden of S.ordenes.values()) { // a qué tarea en curso pertenece el toque
+          if (orden.t1 || orden.para !== e.toque.agente) continue;
+          (orden.archivos ??= new Set()).add(e.ruta);
+          if (esActiva()) { const b = $('msgs').querySelector(`.llamada[data-orden="${orden.id}"] .ll-3d`); if (b) { b.hidden = false; b.textContent = `Ver en 3D (${orden.archivos.size})`; } }
+        }
+        // la onda es de las ediciones: `toque.tipo` es el máximo acumulado, la acción de ahora viene aparte (`accion`)
+        if (vivo && esActiva() && M.ok && (e.accion ?? e.toque.tipo) !== 'consultado') M.archivo(e.toque.agente, e.ruta);
+        if (vivo && esActiva() && moduloVisible('arch')) tocadoEnVivo(e.ruta);
+        break;
+      case 'restaurado':
+        if (vivo && esActiva()) { avisoFlotante(`Restaurado: ${e.restaurados} archivo(s) recuperados, ${e.borrados} borrados.`); cargarCambios(); }
+        break;
+      case 'diagnostico': if (vivo) cargarDiag(); break;
+      case 'director_cambiado': case 'equipo_actualizado': if (vivo) refrescarEquipo(e); break;
+      case 'borrador':
+        if (esActiva()) pintarModoGratis();
+        if (vivo) avisoFlotante(`Borrador de ${e.modelo} revisado: ${Math.round(e.tokens / 1000)} k tokens hechos gratis.`);
+        break;
+      case 'sistemas': AG.cambio(); break;
+      case 'sistema_ev': if (vivo && M.ok) M.hijos.evento(e); break;
+      case 'director_respaldo': S.respaldo = e.activo ? e : null; if (esActiva()) pintarChipDir(); break; // la cuota del Director se agotó (o volvió)
+      case 'cuenta': case 'cuentas': cargarCuentas(); break; // estado de una cuenta o lista cambiada: se vuelve a pedir
+      case 'cuenta_uso': {
+        S.cuentaDe.set(e.agente, e.nombre);
+        addLog(e.agente, {ts: e.ts, k: 'cuenta', texto: `cuenta: ${e.nombre}${e.orden_id ? ` (orden #${e.orden_id})` : ''}`});
+        if (esActiva() && cfg.porId.has(e.agente)) { pintarNodo(e.agente); actualizarCuotas(); }
+        break;
+      }
+      case 'rotacion': {
+        const texto = `cuenta ${e.de} ${e.motivo === 'sin_sesion' ? 'sin sesión' : 'agotada'} → sigue con ${e.a}`;
+        S.avisos.push({ts: e.ts, texto}); S.sucio = true;
+        addLog(e.agente, {ts: e.ts, k: 'rot', texto});
+        if (vivo && esActiva() && M.ok) { M.nucleo.pulso = M.t; M.barrido(e.agente, colorCta(e.de), colorCta(e.a)); } // destello en el núcleo y barrido de color en el halo
+        break;
+      }
+      case 'dev':
+        const antes = S.dev?.estado;
+        S.dev = {estado: e.estado, url: e.url, proxy: e.proxy, inicio: e.inicio || '/', motivo: e.motivo || ''};
+        if (e.estado === 'detenido') { S.sels = []; S.pvModo = false; S.devPath = null; }
+        if (esActiva()) { renderPreview(); cargarFrame(e.estado === 'listo' && antes !== 'listo'); if (S.sel === 'dev') pintarCabInsp(); }
+        break;
+      case 'dev_recargar': if (vivo && esActiva() && devListo()) aPicker({cmd: 'nav', dir: 'reload'}); break;
+    }
+  } finally { S = activa ? activa.S : previo; } // tras procesar, `S` vuelve a ser el de la sesión visible
+}
+
+/* Un solo EventSource para todas las pestañas (HTTP/1.1 solo da 6 conexiones por origen). `cursor`: hasta dónde llegó
+   cada sesión; al reabrirlo el servidor manda solo lo que falta (o la foto completa, con `historial.completo`). */
+const cursor = new Map(); // sesión → "generación:n"
+let flujo = null, conexionPendiente = false;
+function conectar() {
+  if (conexionPendiente) return;
+  conexionPendiente = true; // varias llamadas seguidas = una sola reconexión
+  queueMicrotask(() => {
+    conexionPendiente = false;
+    flujo?.close();
+    const desde = [...cursor].filter(([k]) => sesiones.has(k)).map(([k, v]) => `${k}:${v}`).join(',');
+    const es = flujo = new EventSource(`/api/eventos?sesiones=${[...sesiones.keys()].join(',')}&desde=${desde}`);
+    es.onopen = () => { $('conn').classList.add('on'); $('conn-t').textContent = 'en vivo'; };
+    es.onmessage = m => {
+      window.__carga?.listo('evento');
+      for (const p of m.lastEventId ? m.lastEventId.split(',') : []) { const i = p.indexOf(':'); cursor.set(p.slice(0, i), p.slice(i + 1)); }
+      try { const e = JSON.parse(m.data), o = sesiones.get(e.sesion); if (o) procesar(o, e); } catch (err) { console.error('evento inválido', err); }
+    };
+    es.onerror = () => { $('conn').classList.remove('on'); $('conn-t').textContent = 'reconectando'; };
+  });
+}
+/* ---------- sesiones y pestañas ---------- */
+function actualizarTab(o) {
+  const t = document.querySelector(`.tab[data-id="${o.id}"]`); if (!t) return;
+  t.querySelector('.dot').classList.toggle('on', ocupada(o));
+}
+const tabsVistas = new Set(); // solo las pestañas recién abiertas crecen
+function renderTabs() {
+  const cont = $('tabs');
+  for (const t of cont.querySelectorAll('.tab')) t.remove();
+  // El indicador persiste entre repintados: así se desliza de la pestaña anterior a la nueva.
+  let ind = cont.querySelector('.tab-ind');
+  if (!ind) cont.append(ind = h('i', {class: 'tab-ind', 'aria-hidden': 'true'}));
+  const yaHabia = tabsVistas.size > 0;
+  for (const o of sesiones.values()) {
+    const sel = o === activa;
+    const t = h('div', {class: 'tab', role: 'tab', 'data-id': o.id, 'aria-selected': String(sel), tabindex: sel ? '0' : '-1', title: o.carpeta},
+      h('span', {class: 'dot'}), h('span', {class: 'nom', text: o.nombre}),
+      h('button', {class: 'x', type: 'button', 'aria-label': `Cerrar ${o.nombre}`, text: '×', onclick: ev => { ev.stopPropagation(); cerrarSesion(o); }}));
+    if (sel) t.querySelector('.x').before(h('button', {class: 'x nueva-conv', type: 'button', 'aria-label': 'Nueva conversación en esta pestaña', title: 'Nueva conversación', text: '✎', onclick: ev => { ev.stopPropagation(); nuevaConversacion(o); }, ondblclick: ev => ev.stopPropagation()}));
+    if (o.veOrq) t.querySelector('.nom').after(h('button', {class: 'chip-aviso', type: 'button', title: 'La carpeta de esta pestaña contiene a Lince: clic para elegir una subcarpeta', text: 'contiene Lince', onclick: ev => { ev.stopPropagation(); avisoCarpetaLince(o, true); }}));
+    if (o.veOrq && cfg.agentes.some(a => a.activo && puedeVerLince(a))) {
+      t.querySelector('.nom').after(h('span', {class: 'chip-aviso', title: 'Hay agentes sin restricción de rutas que pueden ver la carpeta de Lince', text: 've Lince'}));
+    }
+    t.addEventListener('click', () => activar(o.id));
+    t.addEventListener('dblclick', () => renombrar(o, t));
+    t.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); activar(o.id); } if (ev.key === 'F2') renombrar(o, t); });
+    if (yaHabia && !tabsVistas.has(o.id)) t.classList.add('nace');
+    tabsVistas.add(o.id);
+    cont.insertBefore(t, ind); actualizarTab(o);
+  }
+  const act = cont.querySelector('.tab[aria-selected=true]');
+  if (act) moverInd(ind, act);
+}
+/** Indicador «líquido»: al cambiar de pestaña se estira hasta cubrir la vieja y la nueva, y luego se recoge sobre la nueva.
+    Solo si cambió la pestaña elegida (renombrar o abrir otra también repinta las lengüetas). */
+let indPrev = null;
+function moverInd(ind, act) {
+  const l = act.offsetLeft, w = act.offsetWidth, p = indPrev, pon = (x, ancho) => `translateX(${x}px) scaleX(${ancho / 100})`;
+  indPrev = {id: act.dataset.id, l, w};
+  ind.style.transform = pon(l, w);
+  if (reducir || !p || p.id === act.dataset.id) return;
+  const a = Math.min(p.l, l), b = Math.max(p.l + p.w, l + w);
+  ind.classList.add('liquida'); // sin la transición CSS debajo: pelearía con la animación
+  M.efectos.lengueta++;
+  const fin = () => ind.classList.remove('liquida');
+  ind.animate([{transform: pon(p.l, p.w)}, {transform: pon(a, b - a), offset: .45}, {transform: pon(l, w)}],
+    {duration: 360, easing: 'cubic-bezier(.4,0,.2,1)'}).finished.then(fin, fin);
+}
+function renombrar(o, tab) {
+  const nom = tab.querySelector('.nom'), inp = h('input', {type: 'text', value: o.nombre, 'aria-label': 'Nombre de la sesión', maxlength: '60'});
+  nom.replaceWith(inp); inp.focus(); inp.select();
+  let hecho = false;
+  const fin = async guardar => {
+    if (hecho) return; hecho = true;
+    const v = inp.value.trim();
+    if (guardar && v && v !== o.nombre) {
+      const r = await fetch(`/api/sesiones/${o.id}`, {method: 'PATCH', headers: {'content-type': 'application/json'}, body: JSON.stringify({nombre: v})});
+      if (r.ok) o.nombre = v;
+    }
+    renderTabs();
+  };
+  inp.addEventListener('keydown', ev => { if (ev.key === 'Enter') fin(true); else if (ev.key === 'Escape') { ev.stopPropagation(); fin(false); } });
+  inp.addEventListener('blur', () => fin(true));
+  inp.addEventListener('click', ev => ev.stopPropagation());
+}
+function añadirSesion(v) {
+  let o = sesiones.get(v.id);
+  if (!o) { o = {id: v.id, nombre: v.nombre, carpeta: v.carpeta, veOrq: !!v.ve_orq, conversacion: v.conversacion, directorModelo: v.director_modelo ?? null, S: nuevoEstado()}; cursor.delete(o.id); sesiones.set(o.id, o); conectar(); }
+  else if ('director_modelo' in v) { o.directorModelo = v.director_modelo ?? null; }
+  return o;
+}
+function activar(id) {
+  const o = sesiones.get(id); if (!o) return;
+  activa = o; S = o.S; ls.set('lince.activa', id);
+  renderTabs(); reconstruir();
+  if (M.ok && M.sector === 'archivos' && CONST?.estado.alcance === 'pestana') CONST.cargar();
+  if (M.ok && M.sector === 'memoria') MEMO.cargar();
+}
+/** Pinta toda la UI desde el estado de la sesión visible. */
+function reconstruir() {
+  if (!activa) return;
+  msgs.replaceChildren(); for (const e of S.chat) addChat(e, false);
+  if (!S.cargado) msgs.append(esqueleto('esq-chat', 3));
+  pintarAnteriores(); cargarTitulo(); pintarParcial(); pintarCola(); pintarModoGratis();
+  leyendoArriba = false; msgs.scrollTop = msgs.scrollHeight;
+  S.sel = null; S.filtro = null; S.doc = null; if (inspVisible) ocultarInsp();
+  if (M.ok) { M.limpiarPulsos(); M.enfocar(null); }
+  for (const a of cfg.agentes) if (!S.est.has(a.id)) S.est.set(a.id, 'inactivo');
+  repintarNodos(); actualizarCuotas(); pintarChipDir(); pintarMem(); pintarBit(); mcpUi.data && renderMcp();
+  renderPreview(); cargarFrame(); cargarVisor();
+  document.title = `${activa.nombre} · Lince`;
+  cargarMemoria();
+  pintarGasto(); cargarGasto();
+  alMostrarTodos();
+}
+async function cerrarSesion(o, forzar = false) {
+  if (!forzar && ocupada(o)) {
+    const ok = await confirmar('Cerrar sesión', `«${o.nombre}» tiene una tarea en curso. Cerrar la pestaña la cancela.`, 'Cerrar y cancelar');
+    if (!ok) return;
+  }
+  await fetch(`/api/sesiones/${o.id}`, {method: 'DELETE'});
+  const pest = document.querySelector(`.tab[data-id="${o.id}"]`);
+  if (pest && !reducir) { pest.classList.add('muere'); await new Promise(r => setTimeout(r, 180)); }
+  sesiones.delete(o.id); cursor.delete(o.id); conectar();
+  if (!sesiones.size) { // siempre queda al menos una pestaña: se reabre la carpeta por defecto
+    const r = await fetch('/api/sesiones', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({carpeta: cfg.carpetaDefecto})});
+    if (r.ok) { const n = añadirSesion(await r.json()); activar(n.id); }
+    return;
+  }
+  if (activa === o) activar([...sesiones.keys()].at(-1)); else renderTabs();
+}
+/** La carpeta de la pestaña contiene a Lince: los agentes verían su código y la guarda revertiría lo que cambien otros programas. */
+const carpetasAceptadas = () => new Set(ls.get('lince.carpetas-con-lince') ?? []);
+async function avisoCarpetaLince(o, forzar = false) {
+  if (!o?.veOrq || (!forzar && (ls.get('lince.sin-aviso-carpeta', false) || carpetasAceptadas().has(o.carpeta)))) return; // la clave sin-aviso-carpeta es para las pruebas y demos
+  let hijas = [];
+  try {
+    const d = await (await fetch('/api/fs/listar?ruta=' + encodeURIComponent(o.carpeta))).json();
+    const orq = (cfg.orquestador ?? '').toLowerCase().replace(/\//g, '\\');
+    hijas = d.carpetas.filter(c => !orq || !(orq + '\\').startsWith(c.ruta.toLowerCase().replace(/\//g, '\\') + '\\'));
+  } catch { /* sin lista: queda «Seguir igual» */ }
+  abrirModal('Esta carpeta contiene a Lince', (caja, cerrar) => {
+    const lista = h('ul', {class: 'carpetas'}, ...hijas.slice(0, 40).map(c => h('li', {}, h('button', {type: 'button', title: c.ruta, text: '▸ ' + c.nombre, onclick: async () => {
+      try { await crearSesion(c.ruta); cerrar(); } catch (e) { avisoFlotante(String(e.message ?? e), true); }
+    }}))));
+    if (!hijas.length) lista.append(h('li', {}, h('span', {class: 'vacio', text: 'No hay subcarpetas que elegir.'})));
+    caja.append(
+      h('div', {class: 'cuerpo'},
+        h('p', {text: `«${o.nombre}» (${o.carpeta}) contiene la carpeta de Lince. Ahí los agentes pueden ver su código y, cuando otro programa cambia archivos mientras trabajan, Lince los revierte junto con lo del agente (queda una copia).`}),
+        h('p', {text: 'Mejor trabaja en una subcarpeta:'}), lista),
+      h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Seguir igual', onclick: () => { ls.set('lince.carpetas-con-lince', [...carpetasAceptadas(), o.carpeta]); cerrar(); }}),
+        h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrar})));
+  });
+}async function crearSesion(carpeta) {
+  const r = await fetch('/api/sesiones', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({carpeta})});
+  if (!r.ok) throw new Error(await r.text());
+  const o = añadirSesion(await r.json());
+  activar(o.id);
+  avisoCarpetaLince(o);
+  return o;
+}
+
+/* ---------- modales ---------- */
+const raiz = $('modal-root');
+let cerrarModalFn = null;
+function abrirModal(titulo, construir) {
+  cerrarModal();
+  const previo = document.activeElement;
+  const caja = h('div', {class: 'modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': titulo});
+  const velo = h('div', {class: 'velo'}, caja);
+  velo.addEventListener('mousedown', e => { if (e.target === velo) cerrarModal(); });
+  const cerrar = () => {
+    cerrarModalFn = null; previo?.focus?.();
+    if (reducir) velo.remove(); else { velo.classList.add('sale'); setTimeout(() => velo.remove(), 180); }
+  };
+  cerrarModalFn = cerrar;
+  caja.append(h('header', {}, h('h1', {text: titulo}), h('button', {class: 'x', type: 'button', 'aria-label': 'Cerrar', text: '×', onclick: cerrar})));
+  construir(caja, cerrar);
+  raiz.append(velo);
+  (caja.querySelector('input,button.btn.pri,button') ?? caja).focus?.();
+}
+function cerrarModal() { cerrarModalFn?.(); }
+function confirmar(titulo, texto, etiqueta) {
+  return new Promise(res => {
+    abrirModal(titulo, (caja, cerrar) => {
+      caja.append(h('div', {class: 'cuerpo'}, h('p', {text: texto})),
+        h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: () => { cerrar(); res(false); }}),
+          h('button', {class: 'btn pri', type: 'button', text: etiqueta, onclick: () => { cerrar(); res(true); }})));
+    });
+  });
+}
+function modalNueva() {
+  abrirModal('Nueva sesión', (caja, cerrar) => {
+    const tabs = h('div', {class: 'm-tabs', role: 'tablist'});
+    const bAbrir = h('button', {role: 'tab', type: 'button', 'aria-selected': 'true', text: 'Abrir carpeta existente'});
+    const bNuevo = h('button', {role: 'tab', type: 'button', 'aria-selected': 'false', text: 'Nuevo proyecto'});
+    tabs.append(bAbrir, bNuevo);
+    const panelAbrir = h('div', {class: 'cuerpo'}), panelNuevo = h('div', {class: 'cuerpo'});
+    panelNuevo.hidden = true;
+    const pie = h('footer');
+    caja.append(tabs, panelAbrir, panelNuevo, pie);
+
+    /* --- abrir carpeta --- */
+    let actual = '';
+    const err = h('div', {class: 'error-m', role: 'alert'});
+    const crumb = h('div', {class: 'crumb'}), atajos = h('div', {class: 'atajos'}), lista = h('ul', {class: 'carpetas'});
+    const campo = h('input', {type: 'text', 'aria-label': 'Ruta de la carpeta', placeholder: 'Pega o escribe una ruta y pulsa Ir'});
+    const ir = h('button', {class: 'btn', type: 'button', text: 'Ir'});
+    panelAbrir.append(atajos, crumb, lista, h('div', {class: 'fila'}, campo, ir), err);
+    const bAbrirAqui = h('button', {class: 'btn pri', type: 'button', text: 'Abrir esta carpeta'});
+    async function listar(ruta) {
+      err.textContent = '';
+      const r = await fetch('/api/fs/listar' + (ruta ? '?ruta=' + encodeURIComponent(ruta) : ''));
+      if (!r.ok) { err.textContent = await r.text(); return; }
+      const d = await r.json();
+      actual = d.ruta; campo.value = d.ruta; bAbrirAqui.disabled = !d.ruta;
+      crumb.replaceChildren(h('button', {type: 'button', text: 'Este equipo', onclick: () => listar('')}));
+      if (d.ruta) {
+        const partes = d.ruta.split(/[\\/]+/).filter(Boolean); let acum = '';
+        partes.forEach((p, i) => {
+          acum += (i === 0 ? '' : '\\') + p; const dest = i === 0 ? acum + '\\' : acum;
+          crumb.append(h('span', {text: '›'}), h('button', {type: 'button', text: p, onclick: () => listar(dest)}));
+        });
+      }
+      if (!d.ruta) {
+        atajos.replaceChildren(...[...(d.atajos ?? []), ...(d.recientes ?? []).map(x => ({nombre: '↺ ' + x.nombre, ruta: x.ruta}))]
+          .map(a => h('button', {class: 'btn', type: 'button', title: a.ruta, text: a.nombre, onclick: () => listar(a.ruta)})));
+      }
+      lista.replaceChildren();
+      if (d.padre !== null && d.ruta) lista.append(h('li', {}, h('button', {type: 'button', text: '⬑ ..  (subir)', onclick: () => listar(d.padre)})));
+      if (!d.carpetas.length) lista.append(h('li', {}, h('span', {class: 'vacio', text: 'Sin subcarpetas.'})));
+      for (const c of d.carpetas) lista.append(h('li', {}, h('button', {type: 'button', title: c.ruta, text: '▸ ' + c.nombre,
+        onclick: () => listar(c.ruta), ondblclick: () => abrirCarpeta(c.ruta)})));
+    }
+    async function abrirCarpeta(ruta) {
+      try { await crearSesion(ruta); cerrar(); } catch (e) { err.textContent = String(e.message ?? e); }
+    }
+    ir.addEventListener('click', () => listar(campo.value.trim()));
+    campo.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); listar(campo.value.trim()); } });
+    bAbrirAqui.addEventListener('click', () => actual && abrirCarpeta(actual));
+
+    /* --- nuevo proyecto --- */
+    const errN = h('div', {class: 'error-m', role: 'alert'});
+    const nom = h('input', {type: 'text', id: 'np-nombre', placeholder: 'mi-proyecto', maxlength: '100'});
+    const padre = h('input', {type: 'text', id: 'np-padre', value: cfg.carpetaDefecto});
+    const git = h('input', {type: 'checkbox', id: 'np-git'});
+    panelNuevo.append(
+      h('div', {}, h('label', {for: 'np-nombre', text: 'Nombre del proyecto'}), nom),
+      h('div', {}, h('label', {for: 'np-padre', text: 'Carpeta padre'}), padre),
+      h('label', {class: 'chk', for: 'np-git'}, git, 'Inicializar repositorio git (git init)'),
+      h('div', {class: 'vacio', text: 'Se crea la carpeta con un README.md vacío.'}), errN);
+    const bCrear = h('button', {class: 'btn pri', type: 'button', text: 'Crear y abrir'});
+    bCrear.addEventListener('click', async () => {
+      errN.textContent = ''; bCrear.disabled = true;
+      try {
+        const r = await fetch('/api/fs/crear', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({nombre: nom.value, padre: padre.value, git: git.checked})});
+        if (!r.ok) { errN.textContent = await r.text(); return; }
+        const d = await r.json();
+        await crearSesion(d.carpeta); cerrar();
+      } catch (e) { errN.textContent = String(e.message ?? e); } finally { bCrear.disabled = false; }
+    });
+    nom.addEventListener('keydown', ev => { if (ev.key === 'Enter') bCrear.click(); });
+
+    const modo = abrir => {
+      bAbrir.setAttribute('aria-selected', String(abrir)); bNuevo.setAttribute('aria-selected', String(!abrir));
+      panelAbrir.hidden = !abrir; panelNuevo.hidden = abrir;
+      pie.replaceChildren(h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrar}), abrir ? bAbrirAqui : bCrear);
+      (abrir ? campo : nom).focus();
+    };
+    bAbrir.addEventListener('click', () => modo(true)); bNuevo.addEventListener('click', () => modo(false));
+    modo(true); listar('');
+  });
+}
+$('nueva').addEventListener('click', modalNueva);
+
+/* ---------- menú ⋯ ---------- */
+function cerrarMenu() { $('menu').hidden = true; $('btn-menu').setAttribute('aria-expanded', 'false'); }
+$('btn-menu').addEventListener('click', e => { e.stopPropagation(); const a = $('menu').hidden; $('menu').hidden = !a; $('btn-menu').setAttribute('aria-expanded', String(a)); });
+document.addEventListener('click', e => { if (!e.target.closest('.menu-wrap')) cerrarMenu(); });
+$('reset-layout').addEventListener('click', () => { restablecerDisposicion(); cerrarMenu(); });
+$('btn-solo').addEventListener('click', () => setSolo(true));
+$('volver3d').addEventListener('click', () => setSolo(false));
+
+/* ---------- entrada y atajos ---------- */
+/* con un turno en curso: «Enviar» encola y «Guiar» orienta al director; la cola va en chips sobre el campo */
+function pintarCola() {
+  const ocupado = !!activa && ocupada(activa);
+  $('guiar').hidden = !ocupado;
+  $('cancelar').hidden = !ocupado; // solo con un turno en curso; la cola y la pausa tienen sus propios botones
+  $('enviar').textContent = ocupado ? 'Encolar' : 'Enviar';
+  const ul = $('cola'), cola = S.cola;
+  ul.hidden = !cola.length;
+  if (ul.querySelector('input')) return; // se está editando
+  ul.replaceChildren(...cola.map(c => {
+    const texto = h('span', {class: 'cola-txt', title: c.texto, text: c.texto});
+    const editar = () => editarEnSitio(texto, c.texto, async t => { await oAviso(await pedir(url(`/cola/${c.id}`), 'PUT', {texto: t})); });
+    return h('li', {class: 'chip cola-chip'}, h('b', {text: 'En cola'}), texto,
+      h('button', {type: 'button', class: 'x', 'aria-label': 'Editar el mensaje en cola', title: 'Editar', text: '✎', onclick: editar}),
+      h('button', {type: 'button', class: 'x', 'aria-label': 'Quitar de la cola', title: 'Quitar', text: '×', onclick: async () => { await oAviso(await pedir(url(`/cola/${c.id}`), 'DELETE')); }}));
+  }));
+  if (cola.length && !ocupado) ul.append(h('li', {}, h('button', {type: 'button', class: 'btn peq', text: 'Enviar la cola', onclick: async () => { await oAviso(await pedir(url('/cola'), 'POST')); }})));
+}
+/* «Borrador gratis, revisión pro»: por pestaña. Sin un modelo gratis que edite, el botón ni aparece. */
+async function pintarModoGratis() {
+  const o = activa, b = $('modo-gratis'); if (!o) return;
+  const d = await fetch(url('/borrador')).then(r => r.ok ? r.json() : null).catch(() => null);
+  if (activa !== o) return;
+  b.hidden = $('btn-duelo').hidden = !d?.modelo; if (b.hidden) return;
+  b.setAttribute('aria-pressed', String(d.activo));
+  const ahorro = d.ordenes ? ` Lleva ${d.ordenes} orden(es): ${Math.round(d.gratis_tokens / 1000)} k tokens hechos gratis${d.ahorro_usd ? `, ≈ US$ ${d.ahorro_usd.toFixed(2)} de ahorro (estimado)` : ''}.` : '';
+  b.title = `${d.activo ? 'Encendido' : 'Apagado'}: el primer borrador lo hace ${d.modelo} (gratis) y tu equipo solo lo revisa y corrige.${ahorro}`;
+}
+$('modo-gratis').addEventListener('click', async () => {
+  await oAviso(await pedir(url('/borrador'), 'PUT', {activo: $('modo-gratis').getAttribute('aria-pressed') !== 'true'}));
+  pintarModoGratis();
+});
+const duelo = crearDuelo({pedir, url, h, avisar: avisoFlotante});
+$('btn-duelo').addEventListener('click', () => activa && duelo.abrir($('txt').value.trim()));
+async function enviar(guiar = false) {
+  const t = $('txt'), texto = t.value.trim();
+  if (!texto || !activa) return;
+  t.value = '';
+  verBorrador(false);
+  const rutas = [...S.rutas].filter(r => texto.includes(r));
+  S.rutas.clear();
+  const r = await fetch(url('/mensaje'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({texto, rutas, modo: guiar ? 'guiar' : 'encolar'})});
+  if (!r.ok) { t.value = texto; avisoFlotante(`No se pudo enviar (${r.status}).`, true); }
+}
+$('form').addEventListener('submit', e => { e.preventDefault(); enviar(); });
+$('guiar').addEventListener('click', () => enviar(true));
+// Antes que el Enter de enviar: con la lista de notas abierta, Enter elige la nota.
+notasEnChat({campo: $('txt'), h, buscar: q => fetch('/api/constelacion/notas?q=' + encodeURIComponent(q)).then(r => r.json())});
+$('txt').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  const guiar = e.shiftKey && (e.ctrlKey || e.metaKey);
+  if (!e.shiftKey || guiar) { e.preventDefault(); e.stopPropagation(); enviar(guiar); }
+});
+$('cancelar').addEventListener('click', () => activa && fetch(url('/cancelar'), {method: 'POST'}));
+
+const NOMBRE_TECLA = {' ': 'Space', Enter: 'Enter', Escape: 'Esc', Tab: 'Tab', ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right', Backspace: 'Backspace', Delete: 'Delete', Insert: 'Insert'};
+/** Combinación canónica (misma forma que el servidor): Ctrl+Alt+Shift+Win+Tecla. */
+function comboDe(e) {
+  const k = e.key, nombre = NOMBRE_TECLA[k] ?? (k.length === 1 ? k.toUpperCase() : /^F([1-9]|1[0-2])$/.test(k) ? k : k);
+  return [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win', nombre].filter(Boolean).join('+');
+}
+/** Captura la próxima combinación (Esc sin modificadores cancela). */
+function capturarAtajo() {
+  return new Promise(res => {
+    const f = e => {
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(e.key)) return;
+      document.removeEventListener('keydown', f, true);
+      res(e.key === 'Escape' && !e.ctrlKey && !e.altKey && !e.shiftKey ? null : comboDe(e));
+    };
+    document.addEventListener('keydown', f, true);
+  });
+}
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (cerrarModalFn) { cerrarModal(); e.preventDefault(); }
+    else if (esSolo()) { setSolo(false); e.preventDefault(); }
+    else if (!$('menu').hidden) cerrarMenu();
+    else if (S.pvModo) { S.pvModo = false; aPicker({cmd: 'modo', on: false}); renderPreview(); }
+    else if (M.lanzamiento) { M.lanzamiento.terminar(true); e.preventDefault(); } // Esc salta la animación
+    else if (M.ok && constelaciones().some(c => c.soltar())) e.preventDefault(); // primero suelta la estrella enfocada
+    else if (S.sel || S.doc) cerrarInspector();
+    else if (M.ok && M.sector !== 'orbes') { M.irASector('orbes'); e.preventDefault(); } // sin nada abierto, Esc baja a las órbitas
+    else if (M.ok && M.vista.tipo !== 'principal') { M.verSistema('principal'); e.preventDefault(); } // y desde un hijo, vuelve al principal
+    return;
+  }
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f' && M.ok && M.sector !== 'orbes') { e.preventDefault(); constelacionDe(M.sector)?.enfocarBusqueda(); return; }
+  const combo = comboDe(e), accion = Object.keys(ATAJOS).find(k => ATAJOS[k] === combo);
+  // También escribiendo en un campo: con Alt (sin Ctrl, que sería AltGr) no se teclea nada. Un atajo tuyo igual gana.
+  if (!accion && e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && /^Digit[1-6]$/.test(e.code) && !cerrarModalFn) {
+    e.preventDefault();
+    const [sector, pestana] = SECTOR_TECLA[Number(e.code.slice(-1)) - 1];
+    if (pestana) mostrarModulo(pestana, {usuario: true}); else if (M.ok) { M.irASector(sector); M.verSistema('principal'); }
+    return;
+  }
+  if (accion === 'izq') { e.preventDefault(); alternarDock('izq'); }
+  else if (accion === 'der') { e.preventDefault(); alternarDock('der'); }
+  else if (accion === 'abajo') { e.preventDefault(); alternarDock('abajo'); }
+  else if (accion === 'solo3d') { e.preventDefault(); setSolo(!esSolo()); }
+  else if (accion === 'cine') { e.preventDefault(); alternarCine(); }
+  else if (accion === 'nueva') { e.preventDefault(); modalNueva(); }
+  else if (accion === 'cerrar') { e.preventDefault(); if (activa) cerrarSesion(activa); }
+  else if (accion === 'enviar') { if (document.activeElement === $('txt')) { e.preventDefault(); enviar(); } }
+  else if (e.ctrlKey && /^[1-9]$/.test(e.key)) { const o = [...sesiones.values()][Number(e.key) - 1]; if (o) { e.preventDefault(); activar(o.id); } }
+  else if (PREFS && RSVP.estado !== 'ok' && combo === PREFS.rsvp.atajo) { e.preventDefault(); rsvpDesdeUI(); }
+});
+/* =====================================================================
+   VISTA PREVIA: dev server por sesión + iframe vía proxy en puerto propio + picker
+   ===================================================================== */
+const DEV_AG = {id: 'dev', nombre: 'Dev server', modelo: 'proceso', rol: 'servidor de desarrollo de la vista previa', color: '#4CC9B0'};
+const agenteDe = id => cfg.porId.get(id) ?? (id === 'dev' ? DEV_AG : undefined);
+const pvFrame = () => $('pv-frame');
+const devOrigen = () => { try { return S.dev?.proxy ? new URL(S.dev.proxy).origin : null; } catch (e) { return null; } };
+const devActivo = () => !!S.dev && !!S.dev.proxy && S.dev.estado !== 'detenido';
+const devListo = () => S.dev?.estado === 'listo' && !!devOrigen();
+/** Comandos al picker: solo al origen exacto del proxy de esta sesión. */
+function aPicker(m) { const o = devOrigen(), w = pvFrame().contentWindow; if (o && w) w.postMessage({lince: 1, ...m}, o); }
+const PV_PILL = {arrancando: 'pensando', listo: 'listo', caido: 'fallo', detenido: 'inactivo'};
+
+/* ---- visor por tipo (v14): imagen, PDF, HTML, video, audio, Markdown y texto; el HTML y el PDF salen del origen aislado ---- */
+const vistaArch = () => S.vista && S.vista.tipo !== 'dev' ? S.vista : null;
+const DISPOSITIVOS = {escritorio: null, tablet: [820, 1180], celular: [390, 844]};
+let pvDisp = DISPOSITIVOS[ls.get('lince.pv-disp')] !== undefined ? ls.get('lince.pv-disp') : 'escritorio', pvRot = false;
+/** Tablet y celular: un marco de tamaño fijo (en px CSS, el que verá la página) escalado para que quepa en el panel. */
+function ajustarDisp() {
+  const m = $('pv-marco'), c = $('pv-caja'), d = DISPOSITIVOS[pvDisp];
+  m.dataset.d = c.dataset.d = pvDisp;
+  if (!d || !m.clientWidth) return;
+  const [w, hh] = pvRot ? [d[1], d[0]] : d, s = Math.min(1, (m.clientWidth - 20) / (w + 24), (m.clientHeight - 20) / (hh + 24));
+  c.style.setProperty('--w', w + 'px'); c.style.setProperty('--h', hh + 'px'); c.style.setProperty('--s', String(Math.max(.15, s)));
+}
+new ResizeObserver(ajustarDisp).observe($('pv-marco'));
+function fijarDisp(d, rotar) {
+  if (DISPOSITIVOS[d] === undefined) d = 'escritorio';
+  pvDisp = d; pvRot = rotar ?? pvRot; ls.set('lince.pv-disp', d); ajustarDisp(); $('pv-disp').value = d;
+}
+/** Pone el archivo en el visor. `forzar`: volver a cargarlo aunque sea el mismo (recarga). */
+async function cargarVisor(forzar = false) {
+  const f = pvFrame(), otro = $('pv-otro'), v = vistaArch();
+  if (!v) { // sin archivo: el visor se vacía y el iframe vuelve a ser del dev server
+    if (f.dataset.arch) { delete f.dataset.arch; f.removeAttribute('src'); delete f.dataset.origen; cargarFrame(true); }
+    f.hidden = false; otro.hidden = true; otro.replaceChildren(); delete otro.dataset.url;
+    return;
+  }
+  if (!forzar && f.dataset.arch === v.url && !f.hidden) return;
+  if (!forzar && otro.dataset.url === v.url && !otro.hidden) return;
+  const o = activa, usaIframe = v.tipo === 'html';
+  f.hidden = !usaIframe; otro.hidden = usaIframe; delete otro.dataset.url;
+  if (usaIframe) { otro.replaceChildren(); delete f.dataset.origen; f.dataset.arch = v.url; f.src = v.url; return; }
+  delete f.dataset.arch; f.removeAttribute('src');
+  otro.dataset.url = v.url;
+  const texto = async () => { const r = await fetch(url('/archivo?ruta=' + encodeURIComponent(v.ruta))); return leerTexto(r); };
+  let nodo;
+  if (v.tipo === 'imagen') {
+    const img = h('img', {src: v.url, alt: v.nombre, title: 'Clic: ajustar / tamaño real'});
+    nodo = h('div', {class: 'pv-img', onclick: ev => ev.currentTarget.classList.toggle('real')}, img);
+  } else if (v.tipo === 'video') nodo = h('div', {class: 'pv-medio'}, h('video', {src: v.url, controls: '', preload: 'metadata'}));
+  else if (v.tipo === 'audio') nodo = h('div', {class: 'pv-medio'}, h('audio', {src: v.url, controls: '', preload: 'metadata'}));
+  else if (v.tipo === 'pdf') nodo = h('iframe', {class: 'pv-pdf', src: v.url, title: v.nombre}); // sin sandbox: el visor de PDF de Chromium no corre dentro de uno
+  else if (v.tipo === 'md' || v.tipo === 'texto') {
+    nodo = h('div', {class: v.tipo === 'md' ? 'pv-md' : ''}, 'Cargando…');
+    otro.replaceChildren(nodo);
+    const t = await texto().catch(() => 'No se pudo abrir.');
+    if (activa !== o || otro.dataset.url !== v.url) return; // mientras tanto se cambió de pestaña o de archivo
+    nodo = v.tipo === 'md' ? h('div', {class: 'pv-md'}, md(t)) : h('pre', {class: 'pv-txt', text: t});
+  } else nodo = h('p', {class: 'pv-aviso', text: `No hay visor para «${v.nombre}». Usa «Pestaña completa» o ábrelo en el inspector.`});
+  otro.replaceChildren(nodo);
+}
+/** Abre `ruta` (relativa a la carpeta o absoluta) en la vista previa de esta pestaña. */
+async function abrirVista(ruta, disp) {
+  if (!activa) return false;
+  let r;
+  try { r = await fetch(url('/vista?ruta=' + encodeURIComponent(ruta))); } catch { avisoFlotante('No se pudo contactar con Lince.', true); return false; }
+  if (!r.ok) { avisoFlotante((await r.text()) || `No se pudo abrir (${r.status})`, true); return false; }
+  S.vista = await r.json();
+  if (disp) fijarDisp(disp);
+  mostrarModulo('prev'); renderPreview(); cargarVisor(true);
+  return true;
+}
+/** Evento `vista`: lo pidió el director (o otra ventana). */
+function vistaPedida(e) {
+  if (e.dispositivo) { pvDisp = DISPOSITIVOS[e.dispositivo] !== undefined ? e.dispositivo : 'escritorio'; pvRot = false; ls.set('lince.pv-disp', pvDisp); }
+  if (e.tipo === 'dev') {
+    S.vista = null;
+    if (!devActivo()) S.pvMsg = 'El director pidió ver la app: inicia la vista previa (con su comando y URL).';
+  } else S.vista = {ruta: e.ruta, tipo: e.tipo, url: e.url, nombre: e.nombre};
+  if (!esActiva()) return; // se verá al volver a esa pestaña
+  mostrarModulo('prev'); renderPreview(); cargarVisor(true); if (e.tipo === 'dev') cargarDev();
+}
+let tmVista = 0;
+/** Un archivo cambió: si es el que se ve (o algo de la carpeta del HTML que se ve), se recarga. */
+function recargarVista(rel) {
+  const v = vistaArch(); if (!v || !moduloVisible('prev')) return;
+  const a = v.ruta.toLowerCase(), b = String(rel).toLowerCase(), carpeta = a.includes('/') ? a.slice(0, a.lastIndexOf('/') + 1) : '';
+  if (b !== a && !(v.tipo === 'html' && b.startsWith(carpeta))) return;
+  programarRecarga();
+}
+const programarRecarga = () => { clearTimeout(tmVista); tmVista = setTimeout(() => cargarVisor(true), 350); };
+$('pv-disp').addEventListener('change', () => fijarDisp($('pv-disp').value));
+$('pv-rot').addEventListener('click', () => { pvRot = !pvRot; ajustarDisp(); });
+$('pv-cerrar').addEventListener('click', () => { S.vista = null; renderPreview(); cargarVisor(); });
+$('pv-abrir-arch').addEventListener('click', () => { const r = $('pv-arch').value.trim(); if (r) abrirVista(r); });
+$('pv-arch').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('pv-abrir-arch').click(); } });
+
+async function cargarDev() {
+  if (!activa || S.devDet !== undefined) return;
+  S.devDet = false;
+  const o = activa;
+  try {
+    const r = await (await fetch(`/api/sesiones/${o.id}/dev`)).json();
+    if (activa !== o) { o.S.devDet = undefined; return; }
+    S.devDet = r.deteccion ?? null;
+    if (!S.devForm) S.devForm = {cmd: (r.deteccion?.comando ?? []).join(' '), url: r.deteccion?.url ?? ''};
+  } catch (e) { S.devDet = null; }
+  renderPreview();
+}
+function cargarFrame(forzar = false) {
+  const f = pvFrame(), o = devOrigen();
+  if (vistaArch()) return; // hay un archivo en el visor: el iframe es suyo
+  if (!o || !devActivo()) { if (f.dataset.origen) { f.removeAttribute('src'); delete f.dataset.origen; } return; }
+  // Solo se carga cuando el dev server ya responde (mientras arranca, el proxy serviría su página de espera).
+  if (S.dev.estado !== 'listo' && !f.dataset.origen) return;
+  if (forzar || f.dataset.origen !== o) { f.dataset.origen = o; f.src = o + (S.devPath || S.dev.inicio || '/'); }
+}
+function renderPreview() {
+  const arch = vistaArch(), activo = devActivo() || !!arch, est = S.dev?.estado ?? 'detenido';
+  $('pv-setup').hidden = activo; $('pv-barra').hidden = !activo; $('pv-estado').hidden = !!arch || !activo; $('pv-marco').hidden = !activo;
+  for (const id of ['pv-back', 'pv-fwd', 'pv-sel']) $(id).hidden = !!arch; // el picker y la navegación son del dev server
+  $('pv-cerrar').hidden = !arch; $('pv-ext').disabled = !arch && !S.dev?.url;
+  $('pv-disp').value = pvDisp; ajustarDisp();
+  const pill = $('pv-pill'); pill.textContent = est; pill.dataset.e = PV_PILL[est] ?? 'inactivo'; pill.title = S.dev?.motivo || '';
+  $('pv-motivo').textContent = S.dev?.motivo ? recortar(S.dev.motivo, 90) : S.pvMsg;
+  if (!activo) {
+    const f = S.devForm ?? {cmd: '', url: ''};
+    if ($('pv-cmd') !== document.activeElement) $('pv-cmd').value = f.cmd;
+    if ($('pv-durl') !== document.activeElement) $('pv-durl').value = f.url;
+    $('pv-nota').textContent = S.pvMsg || (S.devDet ? `Detectado: ${S.devDet.fuente}.` : S.devDet === false ? 'Detectando…'
+      : 'No se pudo detectar. Escribe la URL (y el comando; déjalo vacío si el servidor ya está corriendo).');
+  } else if ($('pv-url') !== document.activeElement) $('pv-url').value = arch ? arch.ruta : S.devPath || S.dev?.inicio || '/';
+  const sel = $('pv-sel'); sel.setAttribute('aria-pressed', String(S.pvModo)); sel.disabled = !devListo();
+  renderSel();
+}
+function renderSel() {
+  const n = S.sels.length; $('pv-panel').hidden = !devActivo() || !!vistaArch() || (!n && !S.pvEstadoSel);
+  const lista = $('pv-lista'); lista.replaceChildren();
+  S.sels.forEach((x, i) => lista.append(h('li', {title: x.selector}, h('b', {text: (S.sels.length > 1 ? `${i + 1}. ` : '') + x.tag}), h('span', {text: ' ' + x.selector}))));
+  const est = $('pv-selest'); est.textContent = S.pvEstadoSel; est.dataset.e = S.pvEstadoSel.startsWith('✗') ? 'no' : S.pvEstadoSel.startsWith('✓') ? 'ok' : '';
+  $('pv-enviar').disabled = !n;
+}
+const limpioItem = i => ({selector: String(i.selector ?? ''), tag: String(i.tag ?? ''), html: String(i.html ?? ''), texto: String(i.texto ?? ''),
+  caja: Array.isArray(i.caja) ? i.caja.map(Number).filter(Number.isFinite).slice(0, 4) : [],
+  estilos: Object.fromEntries(Object.entries(i.estilos && typeof i.estilos === 'object' ? i.estilos : {}).slice(0, 40).map(([k, v]) => [String(k), String(v)])), pista: String(i.pista ?? '')});
+function urlReal() { try { return new URL(S.dev.url).origin + (S.devPath || '/'); } catch (e) { return S.dev?.url ?? ''; } }
+function lineaAlDirector() {
+  if (reducir || esSolo()) return;
+  const a = pvFrame().getBoundingClientRect(), b = $('nb-' + cfg.director)?.getBoundingClientRect();
+  if (!b || !a.width) return;
+  const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2, x2 = b.left + b.width / 2, y2 = b.top + b.height / 2;
+  const p = s('path', {d: `M${x1} ${y1} Q${(x1 + x2) / 2} ${Math.min(y1, y2) - 90} ${x2} ${y2}`, class: 'syn amb'}, $('sinapsis'));
+  setTimeout(() => p.remove(), 1050);
+}
+async function enviarSeleccion() {
+  if (!activa || !S.sels.length) return;
+  const body = {url: urlReal(), dispositivo: 'escritorio', instruccion: $('pv-instr').value.trim(), selecciones: S.sels.map(limpioItem)};
+  let r;
+  try { r = await fetch(url('/seleccion'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)}); }
+  catch (e) { S.pvMsg = 'No se pudo enviar.'; renderPreview(); return; }
+  if (r.status === 409) { S.pvMsg = 'El director está ocupado: espera o cancela la tarea.'; renderPreview(); return; }
+  if (!r.ok) { S.pvMsg = 'No se pudo enviar (' + r.status + ').'; renderPreview(); return; }
+  S.pvMsg = ''; $('pv-instr').value = ''; S.pvEstadoSel = 'enviado al director…'; renderPreview(); lineaAlDirector();
+}
+async function devPost(ruta, cuerpo) {
+  S.pvMsg = '';
+  try {
+    const r = await fetch(url('/dev/' + ruta), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(cuerpo ?? {})});
+    if (r.status === 428) { // comando nuevo o cambiado: se enseña tal cual antes de ejecutarlo
+      const d = await r.json();
+      const ok = await confirmar('Ejecutar este comando', `Comando:  ${d.comando}\nCarpeta:  ${d.carpeta}${d.scripts ? '\n\nQue a su vez ejecuta:\n' + d.scripts : ''}`, 'Ejecutar');
+      if (ok) return devPost(ruta, {...cuerpo, aprobar: d.clave});
+      S.pvMsg = 'No se ejecutó: comando sin aprobar.';
+    } else if (!r.ok) S.pvMsg = (await r.text()) || 'error ' + r.status;
+  } catch (e) { S.pvMsg = 'No se pudo contactar con Lince.'; }
+  renderPreview();
+}
+function iniciarDev() {
+  const f = S.devForm = {cmd: $('pv-cmd').value.trim(), url: $('pv-durl').value.trim()};
+  S.devUlt = {comando: f.cmd, url: f.url}; devPost('iniciar', S.devUlt);
+}
+$('pv-iniciar').addEventListener('click', iniciarDev);
+for (const id of ['pv-cmd', 'pv-durl']) $(id).addEventListener('input', () => { S.devForm = {cmd: $('pv-cmd').value, url: $('pv-durl').value}; });
+for (const id of ['pv-cmd', 'pv-durl']) $(id).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); iniciarDev(); } });
+$('pv-reiniciar').addEventListener('click', () => devPost('reiniciar', S.devUlt ?? (S.devForm ? {comando: S.devForm.cmd, url: S.devForm.url} : {})));
+$('pv-detener').addEventListener('click', () => devPost('detener'));
+$('pv-log').addEventListener('click', () => abrirInspector('dev'));
+$('pv-back').addEventListener('click', () => aPicker({cmd: 'nav', dir: 'back'}));
+$('pv-fwd').addEventListener('click', () => aPicker({cmd: 'nav', dir: 'fwd'}));
+$('pv-reload').addEventListener('click', () => { if (vistaArch()) { cargarVisor(true); return; } if (devListo()) aPicker({cmd: 'nav', dir: 'reload'}); cargarFrame(true); });
+$('pv-sel').addEventListener('click', () => { S.pvModo = !S.pvModo; aPicker({cmd: 'modo', on: S.pvModo}); renderPreview(); });
+$('pv-ext').addEventListener('click', () => { const u = vistaArch()?.url ?? S.dev?.url; if (u) window.open(u, '_blank', 'noopener'); }); // «Pestaña completa»: el archivo desde su origen aislado, o el dev server
+$('pv-url').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (vistaArch()) { abrirVista($('pv-url').value.trim()); return; } // con un archivo, la barra es su ruta
+  let v = $('pv-url').value.trim();
+  try { if (/^https?:/i.test(v)) { const u = new URL(v); if (u.origin === new URL(S.dev.url).origin) v = u.pathname + u.search + u.hash; else { S.pvMsg = 'Solo rutas de la app (la URL externa no se abre aquí).'; renderPreview(); return; } } } catch (err) { /* se trata como ruta */ }
+  if (v[0] !== '/') v = '/' + v;
+  aPicker({cmd: 'ir', path: v});
+});
+$('pv-enviar').addEventListener('click', enviarSeleccion);
+$('pv-limpiar').addEventListener('click', () => { aPicker({cmd: 'limpiar'}); S.sels = []; S.pvEstadoSel = ''; renderPreview(); });
+$('pv-instr').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); enviarSeleccion(); } });
+/** Mensajes del picker: solo del iframe de la sesión visible y del origen exacto de su proxy. */
+addEventListener('message', ev => {
+  const o = devOrigen(), m = ev.data;
+  if (!o || ev.origin !== o || ev.source !== pvFrame().contentWindow || !m || m.lince !== 1) return;
+  if (m.tipo === 'listo' || m.tipo === 'url') { S.devPath = String(m.url ?? '/'); if (m.tipo === 'listo') S.pvModo = !!m.modo; renderPreview(); }
+  else if (m.tipo === 'modo') { S.pvModo = !!m.on; renderPreview(); }
+  else if (m.tipo === 'sel') {
+    S.sels = (Array.isArray(m.items) ? m.items : []).filter(i => i && typeof i === 'object').slice(0, 8).map(limpioItem);
+    const tras = m.motivo === 'actualizado' || m.motivo === 'restaurado';
+    S.pvEstadoSel = tras ? (S.sels.length ? '✓ elemento encontrado tras el cambio' : '') : m.motivo === 'usuario' || m.motivo === 'limpiado' ? '' : S.pvEstadoSel;
+    renderPreview();
+  } else if (m.tipo === 'perdido') { S.pvEstadoSel = '✗ el elemento ya no existe (3 s tras el cambio)'; renderPreview(); }
+});
+/* =====================================================================
+   PREFERENCIAS, CONFIGURACIÓN, LECTOR RSVP Y MONITOR DEL SISTEMA
+   ===================================================================== */
+function fijarMovimiento() {
+  const m = PREFS?.apariencia.movimiento ?? 'animado';
+  reducir = m === 'reducido' || (m === 'sistema' && winReduce);
+  document.body.classList.toggle('reducir', reducir);
+  if (reducir && M.ok) M.limpiarPulsos(); // lo que ya volaba se apaga: en «Reducido» nada se mueve
+}
+// La ventana fuerza `prefers-reduced-motion: no-preference`, así que lo de Windows lo lee el servidor (SPI_GETCLIENTAREAANIMATION).
+// Se vuelve a leer al recuperar el foco: así un cambio en Windows con Lince abierto se nota.
+addEventListener('focus', async () => {
+  if (PREFS?.apariencia.movimiento !== 'sistema') return;
+  try { const w = (await (await fetch('/api/windows-reduce')).json()).reduce; if (w !== winReduce) { winReduce = w; fijarMovimiento(); } } catch { /* sin dato: se queda como está */ }
+});
+function aplicarPrefs(p, atajos) { // eslint: M ya existe cuando se llama (arranque)
+  PREFS = p; if (atajos) ATAJOS = atajos;
+  const a = p.apariencia;
+  fijarMovimiento();
+  M.vel = a.velocidad_orbitas; M.autoRot = a.auto_rotacion;
+  M.aplicarConstelacion?.();
+  document.body.classList.toggle('sin-etiquetas', !a.mostrar_etiquetas);
+  document.documentElement.style.setProperty('--ui-zoom', String(a.tamano_fuente / 100));
+}
+/** Modo automático: con la constelación a la vista y menos de 40 fps (20 con tope de 30) durante 5 s, baja un nivel. */
+let segundosLentos = 0, avisadoLento = false;
+function vigilarFps(fps) {
+  const a = PREFS?.apariencia;
+  if (!a?.constelacion_auto || a.constelacion_calidad <= 1) { segundosLentos = 0; return; }
+  segundosLentos = fps < (calidadDe(a.constelacion_calidad).fps ? 20 : 40) ? segundosLentos + 1 : 0;
+  if (segundosLentos < 5) return;
+  segundosLentos = 0; a.constelacion_calidad -= 1;
+  M.aplicarConstelacion?.();
+  fetch('/api/config/apariencia', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify(a)}).catch(() => {});
+  if (!avisadoLento) { avisadoLento = true; avisoFlotante(`La constelación iba lenta: bajé su calidad a ${a.constelacion_calidad} (Configuración › Apariencia).`); }
+}
+/** Lo que muestra Configuración en vivo (null si no se está viendo la constelación). */
+function medidasConstelacion() {
+  const m = M.ok ? constelacionDe(M.sector)?.medidas() : null;
+  return m && {fps: Math.round(M.fps ?? 0), ...m};
+}
+function avisoFlotante(texto, malo = false) {
+  const t = $('toast'); t.textContent = texto; t.dataset.e = malo ? 'no' : 'ok'; t.hidden = false; t.classList.remove('sale');
+  clearTimeout(t.tm); clearTimeout(t.tm2);
+  t.tm = setTimeout(() => { t.classList.add('sale'); t.tm2 = setTimeout(() => { t.hidden = true; }, reducir ? 0 : 200); }, 7000);
+}
+$('btn-config').addEventListener('click', () => abrirConfiguracion());
+$('chat-3d').addEventListener('click', verConversacionEn3D);
+$('chat-nota').addEventListener('click', async () => {
+  if (!activa) return;
+  const r = await pedir(`/api/sesiones/${activa.id}/nota`, 'POST');
+  if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+  avisoFlotante(`Guardada en la bóveda: ${(await r.json()).ruta.split(/[\\/]/).slice(-2).join('\\')}`);
+});
+let cfgAbierta = null;
+async function abrirConfiguracion(seccion, qr = false) {
+  if (document.querySelector('.cfg')) return;
+  try {
+    const m = await import('/config.js');
+    cfgAbierta = await m.abrirConfig({seccion: typeof seccion === 'string' ? seccion : undefined, qr, h, recortar, confirmar, asistente: abrirAsistente, aplicarPrefs, restablecerDisposicion, sesionActiva: () => activa, capturarAtajo, rsvpDemo, estadoRsvp: () => RSVP.estado, constelacion: medidasConstelacion});
+  } catch (e) { avisoFlotante('No se pudo abrir la configuración: ' + e.message, true); }
+}
+
+/* ---------- lince.toml cambiado por fuera: no se aplica sin permiso ---------- */
+const avisoCfg = h('div', {class: 'aviso-cfg', role: 'alert'});
+avisoCfg.hidden = true;
+document.body.append(avisoCfg);
+async function resolverCfg(aplicar) {
+  const r = await fetch('/api/config-externa', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({aplicar})});
+  if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+  avisoCfg.hidden = true;
+  if (aplicar) location.reload(); // agentes, colores y órbitas salen de la configuración
+}
+avisoCfg.append(h('span', {text: 'lince.toml cambió fuera de Lince'}),
+  h('button', {class: 'btn peq pri', type: 'button', text: 'Aplicar', onclick: () => resolverCfg(true)}),
+  h('button', {class: 'btn peq', type: 'button', text: 'Ignorar', title: 'Sigue con la configuración actual; el próximo guardado de Lince pisa ese cambio', onclick: () => resolverCfg(false)}));
+async function mirarCfg() {
+  try { avisoCfg.hidden = !(await (await fetch('/api/config-externa')).json()).cambiada; } catch { /* sin servidor: ya lo dice el indicador de conexión */ }
+}
+setInterval(() => { if (!document.hidden) mirarCfg(); }, 4000);
+mirarCfg();
+
+/* ---------- lector RSVP: estado del atajo global y vista previa de la configuración ---------- */
+const RSVP = {estado: 'pendiente', es: null};
+function rsvpConectar() {
+  const es = new EventSource('/api/rsvp/eventos'); RSVP.es = es;
+  es.onmessage = m => {
+    let d; try { d = JSON.parse(m.data); } catch (e) { return; }
+    if (d.t !== 'rsvp') return;
+    const antes = RSVP.estado; RSVP.estado = d.estado;
+    if (d.estado === 'atajo_ocupado' && antes !== d.estado) avisoFlotante(`El atajo ${d.atajo} del lector RSVP lo usa otra aplicación. Cámbialo en Configuración › Lector RSVP.`, true);
+    if (d.estado === 'atajo_invalido' && antes !== d.estado) avisoFlotante(`El atajo ${d.atajo} del lector RSVP no es válido.`, true);
+  };
+}
+/** Si el atajo global no se pudo registrar, el mismo atajo funciona dentro de Lince con la selección de la página. */
+async function rsvpDesdeUI() {
+  const texto = String(getSelection() ?? '').trim() || (document.activeElement?.value ?? '').slice(document.activeElement?.selectionStart ?? 0, document.activeElement?.selectionEnd ?? 0);
+  await fetch('/api/rsvp/abrir', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({texto})});
+}
+/** Reproductor pequeño para el panel de configuración (los bloques reales los prepara el servidor). */
+function rsvpDemo(el, leer) {
+  const TXT = 'Lee más rápido sin mover los ojos. Cada palabra aparece justo donde la esperas.'.split(' ');
+  let i = 0, timer = 0;
+  const orp = n => n <= 1 ? 0 : n <= 5 ? 1 : n <= 9 ? 2 : n <= 13 ? 3 : 4;
+  const pintar = c => {
+    el.style.cssText = `background:${c.color_fondo};color:${c.color_fuente};font-size:${Math.min(c.tam_fuente, 44)}px;text-align:${c.alineacion}`;
+    const bloque = TXT.slice(i, i + c.chunk).join(' ');
+    el.replaceChildren();
+    if (c.chunk === 1 && c.alineacion === 'center') {
+      const k = orp(bloque.replace(/[^\p{L}\p{N}]/gu, '').length);
+      el.append(h('span', {class: 'pre', text: bloque.slice(0, k)}), h('span', {class: 'piv', style: `color:${c.color_orp}`, text: bloque.slice(k, k + 1)}), h('span', {class: 'post', text: bloque.slice(k + 1)}));
+      el.classList.add('orp');
+    } else { el.classList.remove('orp'); el.textContent = bloque; }
+  };
+  const paso = () => {
+    if (!el.isConnected) return;
+    const c = leer(); pintar(c);
+    const n = Math.min(c.chunk, TXT.length - i); i = (i + n) % TXT.length;
+    timer = setTimeout(paso, Math.max(60, 60000 / Math.max(100, c.wpm) * n));
+  };
+  paso();
+  return {refrescar() { clearTimeout(timer); paso(); }};
+}
+
+/* ---------- monitor del sistema ---------- */
+const SIS = {es: null, detalle: false, hist: [], ult: null, alertaPrev: '', procFiltro: ''};
+const colorCarga = p => p >= 85 ? '#D9534F' : p >= 60 ? '#E59A38' : '#4CC9B0';
+function sistemaConectar(detalle) {
+  SIS.es?.close(); SIS.detalle = detalle;
+  const es = new EventSource('/api/sistema/eventos?detalle=' + (detalle ? 1 : 0)); SIS.es = es;
+  es.onmessage = m => {
+    let d; try { d = JSON.parse(m.data); } catch (e) { return; }
+    if (d.t === 'sistema_hist') { SIS.hist = d.muestras; return; }
+    if (d.t === 'saldos') { recibirSaldos(d); return; }
+    if (d.t !== 'sistema') return;
+    SIS.ult = d; SIS.hist.push({ts: d.ts, cpu: d.cpu_total, ram: d.ram.pct, rx: d.red.rx_s, tx: d.red.tx_s}); if (SIS.hist.length > 120) SIS.hist.shift();
+    const al = Object.entries(d.alertas ?? {}).filter(([, v]) => v).map(([k]) => k).join(',');
+    M.alerta = !!al; $('mini-sis').classList.toggle('alerta', !!al);
+    pintarMini();
+    if (moduloVisible('sis')) renderSistema(al !== SIS.alertaPrev && !!al);
+    SIS.alertaPrev = al;
+  };
+}
+function sistemaDetalle(v) { if (v !== SIS.detalle || !SIS.es) sistemaConectar(v); }
+function spark(canvas, serie, max = 100, colorFn = null) {
+  const g = canvas.getContext('2d'), w = canvas.width, hh = canvas.height; g.clearRect(0, 0, w, hh);
+  const n = serie.length, paso = w / 120;
+  serie.forEach((v, i) => {
+    const alto = Math.max(1, Math.round(Math.min(1, v / max) * hh)); g.fillStyle = colorFn ? colorFn(v) : '#4CC9B0';
+    g.fillRect(Math.round((120 - n + i) * paso), hh - alto, Math.max(1, Math.floor(paso) - 1), alto);
+  });
+}
+function pintarMini() {
+  const u = SIS.ult; if (!u) return;
+  $('mini-txt').textContent = `CPU ${u.cpu_total.toFixed(0)}% · RAM ${u.ram.pct.toFixed(0)}%`;
+  spark($('mini-cv'), SIS.hist.slice(-40).map(x => x.cpu), 100, colorCarga);
+}
+$('mini-sis').addEventListener('click', () => mostrarModulo('sis'));
+const cabCaja = (t, extra = '') => h('div', {class: 'sis-cab'}, h('span', {text: `┌─ ${t} `}), h('span', {class: 'fil', text: '─'.repeat(160)}), h('span', {text: ` ${extra} ─┐`}));
+const filaMedidor = (etq, o) => {
+  const f = h('div', {class: 'sis-med'}, h('span', {class: 'etq', text: etq}), h('span', {class: 'txt', text: o.txt}));
+  f.style.setProperty('--c', colorCarga(o.pct)); return f;
+};
+function renderSistema(parpadeo = false) {
+  const raiz = $('sis-cont'); const u = SIS.ult;
+  if (!u) { raiz.replaceChildren(h('p', {class: 'sr', text: 'Esperando la primera muestra…'}), esqueleto('esq-medidores', 6)); return; }
+  const cajaCpu = h('div', {class: 'sis-caja'}, cabCaja('CPU', `${u.cpu_nucleos.length} núcleos ─ ${u.cpu_total.toFixed(0)}%`));
+  const nucleos = h('div', {class: 'sis-nucleos'});
+  u.cpu_nucleos.forEach((p, i) => nucleos.append(h('span', {class: 'nuc', title: `núcleo ${i}: ${p.toFixed(0)}%`, style: `color:${colorCarga(p)}`, text: u.cpu_barras[i] ?? '▁'})));
+  const cvCpu = h('canvas', {class: 'sis-cv', width: '360', height: '44', 'aria-label': 'Historial de CPU'});
+  cajaCpu.append(nucleos, cvCpu);
+  const cajaMem = h('div', {class: 'sis-caja'}, cabCaja('MEMORIA', `${u.ram.pct.toFixed(0)}%`), filaMedidor('RAM ', u.ram), filaMedidor('SWAP', u.swap));
+  const cvRed = h('canvas', {class: 'sis-cv', width: '360', height: '30', 'aria-label': 'Historial de red'});
+  const cajaRed = h('div', {class: 'sis-caja'}, cabCaja('RED'), h('div', {class: 'sis-red'}, h('span', {text: `↓ ${u.red.rx_txt}`}), h('span', {text: `↑ ${u.red.tx_txt}`}),
+    h('span', {class: 'mute', text: `activo ${Math.floor(u.uptime_s / 3600)} h ${Math.floor(u.uptime_s % 3600 / 60)} min`})), cvRed);
+  cargarInforme();
+  const cajas = [cajaCpu, cajaMem, cajaRed, cajaCuotas(), cajaGasto()];
+  if (u.detalle && u.discos) {
+    const cd = h('div', {class: 'sis-caja'}, cabCaja('DISCOS'));
+    for (const d of u.discos) cd.append(filaMedidor(d.montaje.replace(/\\$/, '').padEnd(3), {txt: `${d.txt.split('] ')[0]}] ${d.pct.toFixed(0)}% · ${d.libre_txt} libres`, pct: d.pct}));
+    cajas.push(cd);
+  }
+  if (u.detalle && u.procesos_top) {
+    const tabla = (lista, conAgente) => {
+      const t = h('table', {class: 'sis-tabla'}, h('thead', {}, h('tr', {}, ...(conAgente ? ['AGENTE', 'PROCESO', 'PID', 'CPU', 'RAM'] : ['PROCESO', 'PID', 'CPU', 'RAM']).map(x => h('th', {text: x})))));
+      const cuerpo = h('tbody');
+      for (const p of lista) {
+        const tr = h('tr', {class: p.agente ? 'clic' : ''}, ...(conAgente ? [h('td', {text: p.agente ? (cfg.porId.get(p.agente)?.nombre ?? p.agente) : '—'})] : []),
+          h('td', {text: p.nombre}), h('td', {class: 'num', text: String(p.pid)}), h('td', {class: 'num', style: `color:${colorCarga(p.cpu)}`, text: p.cpu.toFixed(1) + '%'}), h('td', {class: 'num', text: p.ram_txt}));
+        if (p.agente) tr.addEventListener('click', () => { if (agenteDe(p.agente)) abrirInspector(p.agente); });
+        cuerpo.append(tr);
+      }
+      if (!lista.length) cuerpo.append(h('tr', {}, h('td', {colspan: '5', class: 'mute', text: 'ninguno ahora'})));
+      t.append(cuerpo); return t;
+    };
+    cajas.push(h('div', {class: 'sis-caja sis-proc'}, cabCaja('PROCESOS', 'top 8 por CPU'), tabla(u.procesos_top, false)));
+    cajas.push(h('div', {class: 'sis-caja sis-proc'}, cabCaja('AGENTES DE LINCE', `${u.procesos_lince.length} procesos`), tabla(u.procesos_lince, true)));
+  }
+  if (!u.detalle) cajas.push(h('p', {class: 'vacio cargando', text: 'Cargando procesos y discos…'}));
+  raiz.replaceChildren(...cajas);
+  spark(cvCpu, SIS.hist.map(x => x.cpu), 100, colorCarga);
+  spark(cvRed, SIS.hist.map(x => x.rx + x.tx), Math.max(1024, ...SIS.hist.map(x => x.rx + x.tx)), () => '#4CC9B0');
+  if (parpadeo && !reducir) { raiz.classList.remove('parp'); void raiz.offsetWidth; raiz.classList.add('parp'); }
+}
+/* ---------- apagar y encender agentes ---------- */
+async function alternarPuesto(id, activo, forzar = false) {
+  const a = cfg.porId.get(id); if (!a) return;
+  try {
+    const r = await fetch(`/api/config/puestos/${encodeURIComponent(id)}/activo`, {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({activo, forzar})});
+    if (r.status === 409) {
+      const j = await r.json().catch(() => ({}));
+      if (j.confirmar && await confirmar(`Apagar «${a.nombre}»`, j.error, 'Apagar igual')) return alternarPuesto(id, activo, true);
+      return;
+    }
+    if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+    avisoFlotante(activo ? `«${a.nombre}» encendido` : `«${a.nombre}» apagado`);
+    await refrescarEquipo({t: 'equipo_actualizado', puesto: id});
+  } catch { avisoFlotante('No se pudo cambiar el agente: sin conexión con Lince', true); }
+}
+/** Clic derecho sobre un orbe: abrir su inspector o apagarlo / encenderlo. */
+function menuOrbe(id, x, y) {
+  const a = cfg.porId.get(id), m = $('menu-orbe'); if (!a || !m) return;
+  const op = (texto, f) => h('button', {type: 'button', role: 'menuitem', text: texto, onclick: () => { cerrarMenuOrbe(); f(); }});
+  m.replaceChildren(h('div', {class: 'dir-sec', text: a.nombre}), op('Abrir inspector', () => abrirInspector(id)), op(a.activo ? 'Apagar' : 'Encender', () => alternarPuesto(id, !a.activo)));
+  m.hidden = false;
+  m.style.left = Math.min(x, innerWidth - 200) + 'px'; m.style.top = Math.min(y, innerHeight - 130) + 'px';
+  m.querySelector('button')?.focus();
+}
+function cerrarMenuOrbe() { const m = $('menu-orbe'); if (m) m.hidden = true; }
+document.addEventListener('click', e => { if (!e.target.closest('#menu-orbe')) cerrarMenuOrbe(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu-orbe').hidden) cerrarMenuOrbe(); });
+/* ---------- selector rápido de Director (global y por pestaña) ---------- */
+const ETIQ_COSTO = {gratis: 'gratis', cuota: 'cuota', pago: 'pago'};
+async function refrescarEquipo(ev) {
+  if (ev?.sesion && sesiones.has(ev.sesion)) sesiones.get(ev.sesion).directorModelo = ev.override ?? null;
+  try {
+    const r = await (await fetch('/api/agentes')).json();
+    cfg.director = r.director; cfg.directorModelo = r.director_modelo ?? null; cfg.directorRespaldo = r.director_respaldo ?? null; cfg.orquestador = r.orquestador ?? '';
+    cfg.agentes = r.agentes; cfg.modelos = r.modelos ?? [];
+    cfg.porId = new Map(r.agentes.map(a => [a.id, a]));
+  } catch { return; }
+  pintarChipDir();
+  if (!$('menu-dir').hidden) pintarMenuDir();
+  if (M.ok) repintarNodos();
+  else mapa2D();
+  if (S.sel && cfg.porId.has(S.sel)) pintarCabInsp();
+  if (ev?.t === 'director_cambiado' && (!ev.sesion || ev.sesion === activa?.id)) {
+    const d = directorEfectivo();
+    avisoFlotante(`Director ${d.override ? `en «${activa.nombre}»` : 'global'}: ${d.modelo}`);
+  }
+}
+function pintarChipDir() {
+  const b = $('chip-dir'); if (!b) return;
+  const d = directorEfectivo(), r = activa?.S.respaldo;
+  const usado = r ? cfg.modelos.find(x => x.id === r.modelo_id) : null;
+  $('dir-pt').style.background = colorOk(r?.color || d.color);
+  $('dir-nom').textContent = r ? (usado?.nombre ?? r.modelo) : d.nombreCorto;
+  $('dir-alc').hidden = !d.override;
+  $('dir-resp').hidden = !r;
+  b.classList.toggle('override', !!d.override);
+  b.classList.toggle('respaldo', !!r);
+  b.title = r ? `Director: ${r.modelo} (respaldo, la cuota de ${r.principal} se agotó). Vuelve solo a ${r.principal} cuando se reponga · clic para cambiar`
+    : `Director activo: ${d.modelo}${d.override ? ' (solo esta pestaña)' : ' (global)'}${cfg.directorRespaldo ? ` · si se acaba la cuota → ${cfg.directorRespaldo.modelo}` : ''} · clic para cambiar`;
+}async function cambiarDirectorGlobal(modeloId) {
+  const r = await fetch('/api/director/modelo', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({modelo_id: modeloId})});
+  if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+  cerrarMenuDir();
+  await refrescarEquipo({t: 'director_cambiado'});
+}
+async function cambiarDirectorPestana(modeloId) {
+  if (!activa) return;
+  const r = await fetch(`/api/sesiones/${activa.id}/director`, {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({modelo_id: modeloId || null})});
+  if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+  activa.directorModelo = modeloId || null;
+  cerrarMenuDir();
+  await refrescarEquipo({t: 'director_cambiado', sesion: activa.id, override: activa.directorModelo});
+}
+function pintarMenuDir() {
+  const m = $('menu-dir'); m.replaceChildren();
+  const dirMods = cfg.modelos.filter(x => x.puede_dirigir);
+  const lista = dirMods.length ? dirMods : cfg.modelos;
+  const globalId = cfg.directorModelo ?? cfg.porId.get(cfg.director)?.modelo_id ?? '';
+  const r = activa?.S.respaldo;
+  if (r) m.append(h('p', {class: 'dir-aviso', text: `Ahora dirige ${r.modelo}: la cuota de ${r.principal} está agotada. Vuelve solo cuando se reponga.`}));
+  m.append(h('div', {class: 'dir-sec', text: 'Director global (todo Lince)'}));
+  for (const mod of lista) {
+    const activo = mod.id === globalId;
+    m.append(h('button', {type: 'button', role: 'menuitem', class: 'dir-op', onclick: () => cambiarDirectorGlobal(mod.id)},
+      h('span', {class: 'pt', style: `background:${colorOk(mod.color)}`}),
+      h('span', {class: 'nom', text: mod.etiqueta || mod.nombre}),
+      h('span', {class: 'dir-badge ' + mod.costo, text: ETIQ_COSTO[mod.costo] ?? mod.costo}),
+      ...(mod.sin_cuota ? [h('span', {class: 'dir-badge sc', text: 'sin cuota', title: mod.sin_cuota})] : []),
+      h('span', {class: 'chk', text: activo ? '✓' : ''})));
+  }
+  m.append(h('p', {class: 'dir-resp-info', text: cfg.directorRespaldo ? `Si se acaba la cuota → ${cfg.directorRespaldo.modelo}` : 'Sin respaldo: si se acaba la cuota, el turno falla'}));
+  if (activa && cfg.modelos.length) {
+    m.append(h('hr'), h('div', {class: 'dir-sec', text: `Solo pestaña «${recortar(activa.nombre, 24)}»`}));
+    const selTab = h('select', {class: 'dir-tab-sel', 'aria-label': 'Director solo para esta pestaña'});
+    selTab.append(h('option', {value: '', text: 'Seguir al Director global'}));
+    for (const mod of lista) {
+      selTab.append(h('option', {value: mod.id, text: `${mod.etiqueta || mod.nombre} (${ETIQ_COSTO[mod.costo] ?? mod.costo})`}));
+    }
+    selTab.value = activa.directorModelo ?? '';
+    selTab.addEventListener('change', () => cambiarDirectorPestana(selTab.value));
+    m.append(selTab);
+  }
+  m.append(h('hr'),
+    h('button', {type: 'button', role: 'menuitem', text: 'Equipo y puestos (asignar modelos)…', onclick: () => { cerrarMenuDir(); abrirConfiguracion('agentes'); }}),
+    h('button', {type: 'button', role: 'menuitem', text: 'Orquestación, prompts y reglas…', onclick: () => { cerrarMenuDir(); abrirConfiguracion('director'); }}),
+    h('button', {type: 'button', role: 'menuitem', text: 'Catálogo de modelos…', onclick: () => { cerrarMenuDir(); abrirConfiguracion('modelos'); }}));
+}
+function cerrarMenuDir() { $('menu-dir').hidden = true; $('chip-dir').setAttribute('aria-expanded', 'false'); }
+$('chip-dir').addEventListener('click', e => { e.stopPropagation(); const a = $('menu-dir').hidden; if (a) pintarMenuDir(); $('menu-dir').hidden = !a; $('chip-dir').setAttribute('aria-expanded', String(a)); });
+document.addEventListener('click', e => { if (!e.target.closest('#dir-wrap')) cerrarMenuDir(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu-dir').hidden) { cerrarMenuDir(); $('chip-dir').focus(); } });
+
+/* ---------- cuentas de Claude: chip de la barra superior y menú rápido ---------- */
+const CTA = {datos: null};
+const colorMedidor = f => f >= .85 ? 'var(--berm)' : f >= .6 ? 'var(--ambar)' : 'var(--cian)';
+const ESTADO_CTA = {lista: 'lista', agotada: 'agotada', sin_sesion: 'sin sesión', error: 'error'};
+/** La cuenta que tocaría ahora: la primera activa y lista (la lista ya viene en orden de prioridad). */
+const cuentaActiva = () => CTA.datos?.cuentas.find(c => c.activa && c.estado === 'lista') ?? CTA.datos?.cuentas.find(c => c.activa);
+const fraccionCta = c => c.estado === 'agotada' ? 1 : c.ventana && c.ventana.reinicia * 1000 > Date.now() ? c.ventana.utilizacion : null;
+async function cargarCuentas() {
+  try { CTA.datos = await (await fetch('/api/cuentas')).json(); } catch { return; }
+  pintarChip(); if (!$('menu-cta').hidden) pintarMenuCta();
+  actualizarCuotas(); avisarCorte();
+}
+/** Aviso predictivo: una vez por ventana, cuando al ritmo reciente quedan pocos turnos. */
+function avisarCorte() {
+  const c = cuentaActiva(), n = c?.ventana?.turnos_restantes;
+  if (n == null || n > 5 || fraccionCta(c) === null || CTA.avisada === `${c.id}:${c.ventana.reinicia}`) return;
+  CTA.avisada = `${c.id}:${c.ventana.reinicia}`;
+  avisoFlotante(`Al ritmo actual quedan ~${n} turnos en la cuenta ${c.nombre}. Delega a un modelo gratis (o enciende «Borrador gratis») antes del corte.`, true);
+}
+function pintarChip() {
+  const c = cuentaActiva(), b = $('chip-cta'), varias = (CTA.datos?.cuentas.length ?? 0) > 1;
+  b.hidden = !c || !varias; if (!c) return;
+  $('cta-i').textContent = (c.nombre.trim()[0] ?? '?').toUpperCase(); $('cta-i').style.background = c.color;
+  const f = fraccionCta(c); $('cta-med').style.width = Math.round((f ?? 0) * 100) + '%'; $('cta-med').style.background = colorMedidor(f ?? 0);
+  const detalle = c.estado === 'agotada' ? `agotada${c.agotada_hora ? ` · vuelve a las ${c.agotada_hora}` : ''}` : f !== null ? `ventana de 5 h al ${Math.round(f * 100)} %` : ESTADO_CTA[c.estado];
+  b.title = `Cuenta: ${c.nombre} · ${detalle}${c.ventana?.turnos_restantes != null && f !== null ? ` · ~${c.ventana.turnos_restantes} turnos al ritmo actual` : ''}`; b.setAttribute('aria-label', `Cuenta de Claude: ${c.nombre}, ${detalle}`);
+  b.classList.toggle('agotada', c.estado === 'agotada');
+}
+function pintarMenuCta() {
+  const m = $('menu-cta'); m.replaceChildren();
+  for (const c of CTA.datos?.cuentas ?? []) {
+    const f = fraccionCta(c);
+    // h() pone atributos tal cual: `disabled` solo se incluye cuando corresponde
+    m.append(h('button', {type: 'button', role: 'menuitem', class: 'cta-op', ...(c.prioridad === 1 ? {disabled: ''} : {}), title: c.prioridad === 1 ? 'Ya es la primera' : 'Usar esta cuenta primero',
+      onclick: async () => { await fetch(`/api/cuentas/${c.id}/preferir`, {method: 'POST'}); cerrarMenuCta(); } },
+      h('span', {class: 'cta-i', style: `background:${c.color}`, text: (c.nombre.trim()[0] ?? '?').toUpperCase()}),
+      h('span', {class: 'cta-nom2'}, h('b', {text: c.nombre}), h('small', {text: c.activa ? `${ESTADO_CTA[c.estado]}${c.estado === 'agotada' && c.agotada_hora ? ` · ${c.agotada_hora}` : ''}` : 'desactivada'})),
+      h('span', {class: 'cta-med'}, h('i', {style: `width:${Math.round((f ?? 0) * 100)}%;background:${colorMedidor(f ?? 0)}`}))));
+  }
+  m.append(h('hr'), h('button', {type: 'button', role: 'menuitem', text: 'Configurar cuentas…', onclick: () => { cerrarMenuCta(); abrirConfiguracion('cuentas'); }}));
+}
+function cerrarMenuCta() { $('menu-cta').hidden = true; $('chip-cta').setAttribute('aria-expanded', 'false'); }
+$('chip-cta').addEventListener('click', e => { e.stopPropagation(); const a = $('menu-cta').hidden; if (a) pintarMenuCta(); $('menu-cta').hidden = !a; $('chip-cta').setAttribute('aria-expanded', String(a)); });
+document.addEventListener('click', e => { if (!e.target.closest('#cta-wrap')) cerrarMenuCta(); });
+setInterval(cargarCuentas, 60000); // el medidor y la hora de reinicio se actualizan aunque no haya eventos
+
+/* ---------- saldos de todas las IAs: anillos de la barra, tarjeta, panel y sección de Sistema ---------- */
+const SAL = {lista: [], sinCuota: {}, iconos: new Map(), firma: ''};
+const PROV = {claude: ['Claude', '#E59A38'], gemini: ['Gemini', '#B79CF2'], deepseek: ['DeepSeek', '#5B8CFF']};
+const COLOR_NIVEL = {cian: 'var(--cian)', ambar: 'var(--ambar)', berm: 'var(--berm)'};
+const atenuado = id => SAL.sinCuota[id] ? .2 : 1;
+const claveSaldo = c => `${c.proveedor}:${c.cuenta_id}`;
+/** La más restrictiva primero: va en el anillo exterior; la siguiente, en el interior. */
+const porPresion = c => [...c.ventanas].sort((a, b) => b.usado - a.usado);
+/** Claude y Gemini llenan el anillo con lo usado; DeepSeek, con lo que queda sobre la referencia. */
+const fraccionAnillo = (c, v) => c.proveedor === 'deepseek' ? 1 - v.usado : v.usado;
+const dineroTxt = d => `${d.monto.toFixed(2)} ${d.moneda}`;
+const horaCorta = epoch => {
+  const d = new Date(epoch * 1000), hoy = new Date().toDateString() === d.toDateString();
+  return (hoy ? '' : d.toLocaleDateString('es-CL', {day: 'numeric', month: 'short'}) + ' ') + d.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit', hour12: false});
+};
+const cuandoReinicia = v => v.reinicia ? horaCorta(v.reinicia) : v.reinicia_texto;
+function hace(epoch) {
+  if (!epoch) return 'sin datos todavía';
+  const m = Math.floor((Date.now() / 1000 - epoch) / 60);
+  return m < 1 ? 'actualizado ahora' : `actualizado hace ${m} min`;
+}
+function lineasSaldo(c) {
+  const l = c.ventanas.map(v => v.id === 'saldo' ? `${v.etiqueta}: queda ${Math.round((1 - v.usado) * 100)} %`
+    : `${v.etiqueta}: ${Math.round(v.usado * 100)} %${cuandoReinicia(v) ? ` · se reinicia ${cuandoReinicia(v)}` : ''}`);
+  if (c.saldo_monetario) l.unshift(`Saldo: ${dineroTxt(c.saldo_monetario)}${c.disponible ? '' : ' (no disponible)'}`);
+  if (c.estado !== 'ok' && c.motivo) l.push(c.motivo);
+  if (c.actualizado || !c.motivo) l.push(hace(c.actualizado));
+  return l;
+}
+function crearAnillo(tam) {
+  const svg = s('svg', {viewBox: '0 0 36 36', width: tam, height: tam, class: 'anillo', 'aria-hidden': 'true'});
+  for (const [cual, r] of [['ext', 16], ['int', 12.4]]) {
+    s('circle', {cx: 18, cy: 18, r, class: `pista ${cual}`}, svg);
+    s('circle', {cx: 18, cy: 18, r, class: `arco ${cual}`, pathLength: 100, transform: 'rotate(-90 18 18)'}, svg);
+  }
+  s('circle', {cx: 18, cy: 18, r: 9, class: 'centro'}, svg);
+  s('text', {x: 18, y: 18, class: 'ini'}, svg);
+  return svg;
+}
+/** Cambia el anillo en el sitio (así la transición CSS anima el llenado). */
+function pintarAnillo(svg, c) {
+  const v = porPresion(c);
+  ['ext', 'int'].forEach((cual, i) => {
+    const arco = svg.querySelector(`.arco.${cual}`), w = v[i];
+    svg.querySelector(`.pista.${cual}`).style.display = i && !w ? 'none' : '';
+    arco.style.display = w ? '' : 'none';
+    if (!w) return;
+    // un mínimo visible: un saldo en cero no puede quedar sin color
+    arco.style.strokeDashoffset = String(100 - Math.max(3, Math.round(fraccionAnillo(c, w) * 100)));
+    arco.style.stroke = c.estado === 'ok' ? COLOR_NIVEL[w.nivel] : 'var(--mute)';
+  });
+  svg.classList.toggle('gris', c.estado !== 'ok');
+  svg.querySelector('.centro').style.fill = PROV[c.proveedor][1];
+  svg.querySelector('.ini').textContent = (c.grupo ? PROV[c.proveedor][0] : c.nombre.trim())[0]?.toUpperCase() ?? '?';
+}
+/** Si no caben todas: un ícono por proveedor con su peor cuenta. */
+function iconosAMostrar() {
+  if (SAL.lista.length <= (innerWidth < 1200 ? 3 : 6)) return SAL.lista.map(c => ({clave: claveSaldo(c), cuenta: c, cuentas: [c]}));
+  const peor = c => porPresion(c)[0]?.usado ?? -1;
+  return Object.keys(PROV).flatMap(p => {
+    const cuentas = SAL.lista.filter(c => c.proveedor === p);
+    if (!cuentas.length) return [];
+    const c = [...cuentas].sort((a, b) => peor(b) - peor(a))[0];
+    return [{clave: p, cuenta: cuentas.length > 1 ? {...c, grupo: true} : c, cuentas}];
+  });
+}
+const textoSaldo = c => `${PROV[c.proveedor][0]} · ${c.nombre}. ${lineasSaldo(c).join('. ')}`;
+/** Qué mide el anillo: se repite en el rótulo de cada ícono y en la leyenda del tooltip. */
+const LEYENDA_ANILLO = 'Anillo: aro exterior = la ventana más usada, interior = la siguiente; más cálido = menos cuota. La letra es la inicial de la cuenta; en DeepSeek el aro marca lo que queda.';
+/** Proveedor completo, cuenta, cuota o saldo y significado del anillo, en una sola frase. */
+function rotuloIcono(it) {
+  if (it.cuentas.length === 1) return `${textoSaldo(it.cuenta)} ${LEYENDA_ANILLO}`;
+  const prov = PROV[it.cuentas[0].proveedor][0];
+  return `${prov}: ${it.cuentas.length} cuentas. ${it.cuentas.map(textoSaldo).join('. ')}. El anillo muestra la más usada, ${it.cuenta.nombre}. ${LEYENDA_ANILLO}`;
+}
+function pintarSaldos() {
+  const items = iconosAMostrar(), firma = items.map(i => i.clave).join('|'), cont = $('saldos');
+  if (firma !== SAL.firma) {
+    SAL.firma = firma; SAL.iconos.clear(); cont.replaceChildren(); $('sal-tip').hidden = true;
+    for (const it of items) {
+      const b = h('button', {type: 'button', class: 'sal-ico', 'aria-haspopup': 'dialog', onclick: e => { e.stopPropagation(); alternarPanelSaldos(); }}, crearAnillo(28), h('i', {class: 'sal-uso'}));
+      for (const ev of ['mouseenter', 'focus']) b.addEventListener(ev, () => mostrarTarjetaSaldo(b));
+      for (const ev of ['mouseleave', 'blur']) b.addEventListener(ev, () => { $('sal-tip').hidden = true; });
+      SAL.iconos.set(it.clave, b); cont.append(b);
+    }
+  }
+  for (const it of items) {
+    const b = SAL.iconos.get(it.clave);
+    b.cuentas = it.cuentas;
+    pintarAnillo(b.querySelector('svg'), it.cuenta);
+    const rotulo = rotuloIcono(it);
+    b.setAttribute('aria-label', rotulo);
+    b.title = rotulo;
+  }
+  marcarUso();
+}
+function mostrarTarjetaSaldo(b) {
+  if (!$('sal-pop').hidden) return;
+  const tip = $('sal-tip'), r = b.getBoundingClientRect();
+  tip.replaceChildren(...b.cuentas.map(c => h('div', {}, h('b', {text: `${PROV[c.proveedor][0]} · ${c.nombre}`}), ...lineasSaldo(c).map(t => h('span', {text: t})))), h('p', {class: 'sal-leyenda', text: LEYENDA_ANILLO}));
+  tip.hidden = false;
+  tip.style.top = `${r.bottom + 6}px`;
+  tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`;
+}
+/** El punto que late: la cuenta que algún agente está usando ahora, en cualquier pestaña. */
+function marcarUso() {
+  const usadas = new Set();
+  for (const o of sesiones.values()) {
+    for (const [id, e] of o.S.est) {
+      const p = cfg.porId.get(id)?.proveedor;
+      if (!p || (e !== 'pensando' && e !== 'trabajando')) continue;
+      const del = SAL.lista.filter(c => c.proveedor === p);
+      const c = (p === 'claude' && del.find(x => x.nombre === o.S.cuentaDe.get(id))) || del[0];
+      if (c) usadas.add(claveSaldo(c));
+    }
+  }
+  for (const b of SAL.iconos.values()) b.classList.toggle('en-uso', !!b.cuentas?.some(c => usadas.has(claveSaldo(c))));
+}
+function pintarPanelSaldos() {
+  const pop = $('sal-pop');
+  const rejilla = h('div', {class: 'sal-rejilla'}, ...SAL.lista.map(c => {
+    const svg = crearAnillo(84); pintarAnillo(svg, c);
+    return h('div', {class: 'sal-carta'}, svg, h('b', {text: `${PROV[c.proveedor][0]} · ${c.nombre}`}), ...lineasSaldo(c).map(t => h('span', {text: t})));
+  }));
+  pop.replaceChildren(h('header', {}, h('b', {text: 'Cuotas de IA'}), h('span', {class: 'relleno'}),
+    h('button', {type: 'button', class: 'btn peq', text: 'Refrescar', onclick: async e => {
+      e.stopPropagation(); e.target.disabled = true; e.target.textContent = 'Consultando…';
+      await fetch('/api/saldos/refrescar', {method: 'POST'});
+    }}),
+    h('button', {type: 'button', class: 'btn peq', text: 'Configuración → Cuentas', onclick: () => { pop.hidden = true; abrirConfiguracion('cuentas'); }})), rejilla);
+}
+function alternarPanelSaldos() {
+  const pop = $('sal-pop'); $('sal-tip').hidden = true;
+  if (pop.hidden) pintarPanelSaldos();
+  pop.hidden = !pop.hidden;
+}
+/** Cuánto lleva usado de su cuota la cuenta de cada agente (la ventana más apretada): el halo de su orbe se adelgaza con eso. */
+function actualizarCuotas() {
+  for (const a of cfg.agentes) {
+    const del = SAL.lista.filter(c => c.proveedor === a.proveedor);
+    const c = (a.proveedor === 'claude' && del.find(x => x.nombre === S.cuentaDe.get(a.id))) || del[0];
+    M.cuotas.set(a.id, c && c.estado === 'ok' ? Math.min(1, porPresion(c)[0]?.usado ?? 0) : 0);
+    // Anillo del director: lo que le queda a la cuenta que lo está atendiendo.
+    if (a.id === cfg.director) {
+      const f = a.proveedor === 'claude' && cuentaActiva() ? fraccionCta(cuentaActiva()) : null;
+      const usado = f ?? (c && c.estado === 'ok' ? porPresion(c)[0]?.usado ?? null : null);
+      M.restante = usado === null ? null : Math.max(0, 1 - usado);
+    }
+    // Eclipse: sin cuota (o todas las cuentas de Claude agotadas) hasta la hora de reinicio.
+    const activas = a.proveedor === 'claude' ? CTA.datos?.cuentas.filter(x => x.activa) ?? [] : [];
+    const agotadas = activas.length > 0 && activas.every(x => x.estado === 'agotada');
+    if (!SAL.sinCuota[a.id] && !agotadas) { M.eclipses.delete(a.id); continue; }
+    const ahora = Date.now() / 1000;
+    const hasta = agotadas ? Math.min(...activas.map(x => x.agotada_hasta ?? Infinity)) : c ? porPresion(c)[0]?.reinicia : null;
+    M.eclipses.set(a.id, {desde: M.eclipses.get(a.id)?.desde ?? ahora, hasta: Number.isFinite(hasta) && hasta > ahora ? hasta : null});
+  }
+}
+/** Lo que queda del enfriamiento (1 → 0); sin hora de reinicio conocida, el aro queda entero. */
+function eclipseDe(id) {
+  const e = M.eclipses.get(id); if (!e) return null;
+  return {resta: e.hasta ? Math.min(1, Math.max(0, (e.hasta - Date.now() / 1000) / (e.hasta - e.desde))) : 1};
+}
+const colorCta = nombre => colorOk(CTA.datos?.cuentas.find(c => c.nombre === nombre)?.color);
+function recibirSaldos(d) {
+  SAL.lista = d.lista; SAL.sinCuota = d.sin_cuota ?? {};
+  actualizarCuotas();
+  pintarSaldos();
+  if (!$('sal-pop').hidden) pintarPanelSaldos();
+}
+/** Sección «Cuotas de IA» de la pestaña Sistema: una línea por ventana. */
+function cajaCuotas() {
+  const caja = h('div', {class: 'sis-caja sis-cuotas'}, cabCaja('CUOTAS DE IA'));
+  for (const c of SAL.lista) {
+    const quien = `${PROV[c.proveedor][0]}·${c.nombre}`;
+    if (!c.ventanas.length) { caja.append(h('div', {class: 'sis-cuota mute'}, h('span', {text: quien}), h('span', {text: c.motivo ?? 'sin datos'}))); continue; }
+    for (const v of c.ventanas) {
+      const n = Math.round(fraccionAnillo(c, v) * 10);
+      const fin = v.id === 'saldo' && c.saldo_monetario ? dineroTxt(c.saldo_monetario) : `${Math.round(v.usado * 100)}%${cuandoReinicia(v) ? ` ↺${cuandoReinicia(v)}` : ''}`;
+      caja.append(h('div', {class: 'sis-cuota'}, h('span', {text: quien}), h('span', {text: v.id === 'saldo' ? 'saldo' : v.id === '5h' ? 'sesión' : v.etiqueta.toLowerCase()}),
+        h('span', {style: `color:${c.estado === 'ok' ? COLOR_NIVEL[v.nivel] : 'var(--mute)'}`, text: `[${'█'.repeat(n)}${'░'.repeat(10 - n)}] ${fin}${c.estado === 'ok' ? '' : ' (viejo)'}`})));
+    }
+  }
+  if (!SAL.lista.length) caja.append(h('p', {class: 'vacio', text: 'Consultando cuotas…'}));
+  return caja;
+}
+document.addEventListener('click', e => { if (!e.target.closest('#sal-pop')) $('sal-pop').hidden = true; });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sal-pop').hidden) { e.stopPropagation(); $('sal-pop').hidden = true; } }, true);
+addEventListener('resize', pintarSaldos);
+setInterval(marcarUso, 1000);
+
+/* ---------- ventana propia: dentro de Lince.exe existe window.ipc (en un navegador, no) ---------- */
+if (window.ipc) {
+  const orden = o => window.ipc.postMessage(o);
+  document.body.classList.add('ventana');
+  $('win-btns').hidden = false;
+  for (const b of $('win-btns').querySelectorAll('button')) b.addEventListener('click', () => orden(b.dataset.orden));
+  // Arrastrar desde lo vacío de la barra. Con `detail` y no con `dblclick`: al empezar el arrastre nativo
+  // la página deja de recibir los clics.
+  $('tabbar').addEventListener('mousedown', e => {
+    if (e.button !== 0 || e.target.closest('button,input,select,a,.tab,.menu,.menu-wrap')) return;
+    orden(e.detail === 2 ? 'maximizar' : 'arrastrar');
+  });
+  for (const f of document.querySelectorAll('.borde')) f.addEventListener('mousedown', e => { if (e.button === 0) orden(f.dataset.orden); });
+  window.__ventana = max => {
+    document.body.classList.toggle('maximizada', max);
+    const t = max ? 'Restaurar' : 'Maximizar';
+    $('win-max').title = t; $('win-max').setAttribute('aria-label', t);
+  };
+  orden('estado');
+}
+
+/* ---------- arranque ---------- */
+iniciarDocks();
+// Los cajones ya están armados pero sin datos: cada zona muestra su forma.
+msgs.append(esqueleto('esq-chat', 3));
+$('hist-lista').append(esqueleto('esq-filas esq-hist', 8));
+mientras($('mem'), 5);
+$('bitacora').append(esqueleto('esq-carriles', 4));
+// Para ver la pantalla de carga y los esqueletos: ?lento=3000 retrasa el arranque esos milisegundos.
+const lento = Number(new URLSearchParams(location.search).get('lento')) || 0;
+if (lento) await new Promise(r => setTimeout(r, Math.min(lento, 20000)));
+window.__carga?.paso('cargando sesiones…');
+try {
+  const r = await (await fetch('/api/agentes')).json();
+  cfg.director = r.director; cfg.directorModelo = r.director_modelo ?? null; cfg.orquestador = r.orquestador ?? '';
+  cfg.agentes = r.agentes; cfg.modelos = r.modelos ?? []; cfg.carpetaDefecto = r.carpeta_defecto;
+  cfg.porId = new Map(r.agentes.map(a => [a.id, a]));
+  pintarChipDir();
+} catch (e) {
+  msgs.append(h('p', {class: 'vacio', text: 'No se pudo leer /api/agentes: ' + e.message}));
+  throw e;
+}
+try { const c = await (await fetch('/api/config')).json(); winReduce = !!c.windows_reduce; aplicarPrefs(c.prefs, c.atajos_efectivos); } catch (e) { console.warn('preferencias no disponibles', e); }
+try { await iniciar3D(); } catch (e) { console.error('sin mapa 3D', e); M.ok = false; mapa2D(); }
+cargarDiag();
+cargarCuentas();
+rsvpConectar(); sistemaConectar(false);
+/* ---------- chip de Tailscale / acceso móvil ---------- */
+const chipTs = $('chip-ts'), menuTs = $('menu-ts');
+let ts = null;
+async function estadoTs() {
+  try { const r = await fetch('/api/movil/estado'); if (!r.ok) return; ts = await r.json(); } catch { return; }
+  const t = ts.tailscale;
+  const [e, txt, ayuda] = t.backend === 'NeedsLogin' ? ['ambar', 'sin sesión', 'Tailscale: inicia sesión']
+    : !ts.activo ? ['gris', 'apagado', 'Acceso móvil desactivado']
+    : t.backend !== 'Running' ? ['gris', 'apagado', 'Tailscale apagado o no instalado']
+    : t.serve === 'activo' && t.https_ok ? ['verde', 'remoto activo', `https://${t.dns}/movil`]
+    : ['ambar', 'revisar', t.error || 'Acceso móvil incompleto'];
+  chipTs.hidden = !t.instalado && !ts.activo; chipTs.dataset.e = e; $('chip-ts-t').textContent = txt;
+  chipTs.title = ayuda; chipTs.setAttribute('aria-label', `Acceso móvil: ${txt}`);
+}
+function cerrarMenuTs() { menuTs.hidden = true; chipTs.setAttribute('aria-expanded', 'false'); }
+chipTs.addEventListener('click', async () => {
+  if (!menuTs.hidden) { cerrarMenuTs(); return; }
+  await estadoTs(); if (!ts) return;
+  const op = (text, f) => h('button', {type: 'button', role: 'menuitem', text, onclick: async () => { cerrarMenuTs(); await f(); }});
+  menuTs.replaceChildren(...[
+    ts.tailscale.backend === 'NeedsLogin' ? op('Iniciar sesión en Tailscale', async () => { const r = await fetch('/api/movil/tailscale/login', {method: 'POST'}); if (!r.ok) avisoFlotante(await r.text(), true); }) : null,
+    op(ts.activo ? 'Desactivar acceso móvil' : 'Activar acceso móvil', async () => {
+      const r = await fetch('/api/movil/ajustes', {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({activo: !ts.activo})});
+      if (!r.ok) avisoFlotante(await r.text(), true);
+      await estadoTs();
+    }),
+    op('Abrir diagnóstico', () => abrirConfiguracion('movil')),
+    ts.activo ? op('Mostrar QR', () => abrirConfiguracion('movil', true)) : null,
+  ].filter(Boolean));
+  menuTs.hidden = false; chipTs.setAttribute('aria-expanded', 'true');
+});
+document.addEventListener('click', e => { if (!e.target.closest('#ts-wrap')) cerrarMenuTs(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menuTs.hidden) { cerrarMenuTs(); chipTs.focus(); } });
+estadoTs(); setTimeout(estadoTs, 6000); setInterval(estadoTs, 20000);
+/* ---------- asistente de primer uso: se abre solo la primera vez; después, desde Configuración › Acerca de ---------- */
+async function abrirAsistente() {
+  const m = await import('/asistente.js');
+  m.abrirAsistente({h, abrirModal, abrirConfiguracion});
+}
+fetch('/api/asistente').then(r => r.json()).then(d => { if (d.pendiente) { fetch('/api/asistente', {method: 'POST'}); abrirAsistente(); } }).catch(e => console.warn('sin asistente', e));
+window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota };
+window.__carga?.paso('conectando agentes…');
+for (const v of await (await fetch('/api/sesiones')).json()) añadirSesion(v);
+const ultima = ls.get('lince.activa');
+activar(sesiones.has(ultima) ? ultima : [...sesiones.keys()][0]);
+setTimeout(() => avisoCarpetaLince(activa), 1500); // una vez por carpeta: «Seguir igual» la recuerda
+if (ls.get('lince.solo', false)) setSolo(true);
+if (PREFS?.general.abrir_al_iniciar === 'nueva' && !sessionStorage.getItem('lince.inicio-hecho')) { sessionStorage.setItem('lince.inicio-hecho', '1'); modalNueva(); }

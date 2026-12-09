@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Sin copias de seguridad: la cookie del dispositivo no debe salir del teléfono. -->
+    <application
+        android:name=".LinceApp"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/AppTheme">
+
+        <!-- Entrada: tema del sistema a propósito, para que la pantalla de error no dependa de nada. -->
+        <activity
+            android:name=".ArranqueActivity"
+            android:label="@string/title_activity_main"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- QR / enlace de emparejamiento. 1.º: el PC de quien construye el APK, con autoVerify (App Links: abre la app sin preguntar
+             si Lince sirve /.well-known/assetlinks.json con la huella de este APK). 2.º: cualquier *.ts.net sin verificar (el
+             sistema ofrece «Abrir con Lince»). Los enlaces malos los rechaza `Enlace` en ConexionActivity. -->
+        <activity
+            android:name=".EnlaceActivity"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:excludeFromRecents="true"
+            android:exported="true">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="${dnsPc}" android:pathPrefix="/movil/emparejar" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="*.ts.net" android:pathPrefix="/movil/emparejar" />
+            </intent-filter>
+        </activity>
+
+        <!-- Hereda AppTheme: es AppCompatActivity y se cierra con un tema que no sea AppCompat. -->
+        <activity
+            android:name=".ConexionActivity"
+            android:label="@string/title_activity_main"
+            android:launchMode="singleTop"
+            android:exported="false" />
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|navigation|density"
+            android:label="@string/title_activity_main"
+            android:theme="@style/AppTheme.NoActionBarLaunch"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths"></meta-data>
+        </provider>
+
+        <!-- Avisos con la app cerrada: un solo GET SSE a /api/eventos, sin Firebase. `dataSync` es el único tipo que
+             encaja (transferir datos del PC) y Android 15+ lo limita a 6 h por 24 h: `AvisosService.onTimeout` lo para. -->
+        <service
+            android:name=".AvisosService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+    </application>
+
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- El servicio en primer plano y su tipo (obligatorios desde Android 14 / targetSdk 34). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+</manifest>

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Lince</string>
+    <string name="title_activity_main">Lince</string>
+    <string name="package_name">cl.lince.movil</string>
+    <string name="custom_url_scheme">cl.lince.movil</string>
+</resources>

@@ -1,0 +1,243 @@
+package cl.lince.movil
+
+/**
+ * Lo que decide si un aviso del PC se convierte en notificación, sin Android de por medio (se prueba en `app/src/test`):
+ * el troceado de las líneas SSE, la lectura del `aviso_movil` y los tres interruptores.
+ *
+ * El PC manda por `GET /api/eventos` (SSE) líneas `data: {…}` con
+ * `{"t":"aviso_movil","tipo":"termino|fallo|aprobacion","titulo":…,"cuerpo":…,"ts":ms,"sesion":…}`.
+ */
+object Avisos {
+    /** Interruptores del teléfono: los escribe `LincePlugin` y los lee `AvisosService` (SharedPreferences). */
+    const val PREF_ACTIVO = "avisos_activo"
+    const val PREF_TERMINO = "avisos_termino"
+    const val PREF_FALLO = "avisos_fallo"
+    const val PREF_APROBACION = "avisos_aprobacion"
+    /** Android 15+ dejó el servicio `dataSync` sin horas: la app lo muestra en Ajustes hasta que se vuelva a abrir. */
+    const val PREF_VENCIDO = "avisos_vencido"
+
+    /** Los tipos que la app sabe avisar; cualquier otro se ignora. */
+    val TIPOS = listOf("termino", "fallo", "aprobacion")
+
+    data class Interruptores(val termino: Boolean, val fallo: Boolean, val aprobacion: Boolean) {
+        fun permite(tipo: String): Boolean = when (tipo) {
+            "termino" -> termino
+            "fallo" -> fallo
+            "aprobacion" -> aprobacion
+            else -> false
+        }
+    }
+
+    data class Evento(val tipo: String, val titulo: String, val cuerpo: String, val ts: Long, val sesion: String?)
+
+    /**
+     * Corta el flujo SSE en eventos como lo haría un `EventSource`: acumula las líneas `data:` y devuelve el cuerpo
+     * cuando una línea en blanco cierra el evento. `event:`, `id:`, `retry:` y los comentarios (`: keep-alive`) se
+     * ignoran; varias líneas `data:` se unen con `\n`.
+     */
+    class Troceador(private val tope: Int = 64 * 1024) {
+        private val datos = StringBuilder()
+        private var hay = false
+
+        /** Una línea del flujo (ya sin el salto) → el cuerpo del evento que acaba de cerrarse, o null. */
+        fun linea(cruda: String): String? {
+            val l = cruda.removeSuffix("\r")
+            if (l.isEmpty()) {
+                if (!hay) return null
+                val cuerpo = datos.toString()
+                datos.setLength(0)
+                hay = false
+                return cuerpo
+            }
+            if (l.startsWith(":")) return null // comentario; el KeepAlive del servidor llega así
+            val corte = l.indexOf(':')
+            val campo = if (corte < 0) l else l.substring(0, corte)
+            if (campo != "data") return null
+            var valor = if (corte < 0) "" else l.substring(corte + 1)
+            if (valor.startsWith(" ")) valor = valor.substring(1)
+            // Un flujo roto no puede llenar la memoria del teléfono.
+            if (datos.length + valor.length + 1 > tope) {
+                datos.setLength(0)
+                hay = false
+                return null
+            }
+            if (hay) datos.append('\n')
+            datos.append(valor)
+            hay = true
+            return null
+        }
+    }
+
+    /** El evento `aviso_movil` de un cuerpo SSE, o null si no lo es (historial, chat, etc.) o viene incompleto. */
+    fun leer(crudo: String): Evento? {
+        val o = Json.objeto(crudo) ?: return null
+        if (o["t"] != "aviso_movil") return null
+        val tipo = o["tipo"] as? String ?: return null
+        if (tipo !in TIPOS) return null
+        val titulo = (o["titulo"] as? String)?.trim()?.take(120) ?: return null
+        if (titulo.isEmpty()) return null
+        val cuerpo = (o["cuerpo"] as? String)?.take(500).orEmpty()
+        val ts = when (val v = o["ts"]) {
+            is Long -> v
+            is Double -> v.toLong()
+            else -> 0L
+        }
+        return Evento(tipo, titulo, cuerpo, ts, (o["sesion"] as? String)?.take(80))
+    }
+
+    /** Un aviso vale si trae hora, no es anterior al arranque del servicio y su tipo está encendido. */
+    fun debeAvisar(e: Evento?, arranque: Long, i: Interruptores): Boolean =
+        e != null && e.ts > 0 && e.ts >= arranque && i.permite(e.tipo)
+
+    /** La cookie `lince_disp=<hex>` que guarda el WebView (`otra=1; lince_disp=…`), o null si no está o no es válida. */
+    fun tokenDeCookie(cookies: String?): String? = cookies
+        ?.split(';')
+        ?.map { it.trim() }
+        ?.firstOrNull { it.startsWith("lince_disp=") }
+        ?.removePrefix("lince_disp=")
+        ?.takeIf { Regex("^[0-9a-f]{32,128}$").matches(it) }
+
+    /**
+     * Lector mínimo de JSON: solo hace falta el objeto plano del evento y `app/src/test` corre sin Android, así que no
+     * se usa `org.json` (en los tests es un stub que lanza).
+     */
+    private object Json {
+        fun objeto(texto: String): Map<String, Any?>? = try {
+            val p = Lector(texto)
+            p.espacios()
+            val v = p.valor()
+            p.espacios()
+            if (v is Map<*, *> && p.fin()) v.entries.associate { it.key as String to it.value } else null
+        } catch (_: Exception) {
+            null
+        }
+
+        private class Lector(private val s: String) {
+            private var i = 0
+
+            fun fin() = i >= s.length
+
+            fun espacios() {
+                while (i < s.length && s[i].isWhitespace()) i++
+            }
+
+            fun valor(): Any? {
+                espacios()
+                if (fin()) throw IllegalArgumentException("vacío")
+                return when (s[i]) {
+                    '{' -> objeto()
+                    '[' -> lista()
+                    '"' -> texto()
+                    't' -> palabra("true", true)
+                    'f' -> palabra("false", false)
+                    'n' -> palabra("null", null)
+                    '-', in '0'..'9' -> numero()
+                    else -> throw IllegalArgumentException("valor")
+                }
+            }
+
+            private fun <T> palabra(esperada: String, v: T): T {
+                if (!s.startsWith(esperada, i)) throw IllegalArgumentException(esperada)
+                i += esperada.length
+                return v
+            }
+
+            private fun objeto(): Map<String, Any?> {
+                val o = LinkedHashMap<String, Any?>()
+                i++ // {
+                espacios()
+                if (i < s.length && s[i] == '}') {
+                    i++
+                    return o
+                }
+                while (true) {
+                    espacios()
+                    if (i >= s.length || s[i] != '"') throw IllegalArgumentException("clave")
+                    val clave = texto()
+                    espacios()
+                    if (i >= s.length || s[i] != ':') throw IllegalArgumentException(":")
+                    i++
+                    o[clave] = valor()
+                    espacios()
+                    if (i >= s.length) throw IllegalArgumentException("objeto")
+                    when (s[i]) {
+                        ',' -> i++
+                        '}' -> {
+                            i++
+                            return o
+                        }
+                        else -> throw IllegalArgumentException("objeto")
+                    }
+                }
+            }
+
+            private fun lista(): List<Any?> {
+                val l = ArrayList<Any?>()
+                i++ // [
+                espacios()
+                if (i < s.length && s[i] == ']') {
+                    i++
+                    return l
+                }
+                while (true) {
+                    l.add(valor())
+                    espacios()
+                    if (i >= s.length) throw IllegalArgumentException("lista")
+                    when (s[i]) {
+                        ',' -> i++
+                        ']' -> {
+                            i++
+                            return l
+                        }
+                        else -> throw IllegalArgumentException("lista")
+                    }
+                }
+            }
+
+            private fun texto(): String {
+                val b = StringBuilder()
+                i++ // "
+                while (i < s.length) {
+                    when (val c = s[i]) {
+                        '"' -> {
+                            i++
+                            return b.toString()
+                        }
+                        '\\' -> {
+                            i++
+                            if (i >= s.length) throw IllegalArgumentException("escape")
+                            when (val e = s[i]) {
+                                '"', '\\', '/' -> b.append(e)
+                                'b' -> b.append('\b')
+                                'f' -> b.append('\u000C')
+                                'n' -> b.append('\n')
+                                'r' -> b.append('\r')
+                                't' -> b.append('\t')
+                                'u' -> {
+                                    if (i + 4 >= s.length) throw IllegalArgumentException("u")
+                                    b.append(s.substring(i + 1, i + 5).toInt(16).toChar())
+                                    i += 4
+                                }
+                                else -> throw IllegalArgumentException("escape")
+                            }
+                            i++
+                        }
+                        else -> {
+                            b.append(c)
+                            i++
+                        }
+                    }
+                }
+                throw IllegalArgumentException("texto")
+            }
+
+            private fun numero(): Any {
+                val desde = i
+                if (s[i] == '-') i++
+                while (i < s.length && (s[i].isDigit() || s[i] in ".eE+-")) i++
+                val t = s.substring(desde, i)
+                return if (t.contains('.') || t.contains('e') || t.contains('E')) t.toDouble() else t.toLong()
+            }
+        }
+    }
+}

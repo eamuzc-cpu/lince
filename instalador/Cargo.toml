@@ -1,0 +1,13 @@
+[package]
+name = "lince-setup"
+version = "0.1.0"
+edition = "2024"
+
+# Aparte a propósito: no es miembro del crate principal (así `cargo test` de Lince no exige un lince.exe ya compilado).
+[workspace]
+
+[dependencies]
+windows-sys = { version = "0.101.0", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation"] }
+
+[profile.release]
+strip = true

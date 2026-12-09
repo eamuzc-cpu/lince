@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Vincular con Lince</title>
+<style>
+  body{margin:0;min-height:100dvh;display:grid;place-items:center;background:#0b0d0e;color:#eae6df;font:16px/1.5 system-ui,sans-serif;text-align:center}
+  main{padding:32px;max-width:340px}
+  h1{font-size:20px;color:#e59a38;letter-spacing:.2em;margin:0 0 16px}
+  button.sec{background:none;color:#e59a38}
+  button{min-height:48px;padding:0 24px;border:1px solid #e59a38;background:#e59a38;color:#0b0d0e;font:600 15px system-ui;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+  <h1>LINCE</h1>
+  <p id="estado" role="status">Vinculando este dispositivo…</p>
+  <button id="reintentar" type="button" hidden>Reintentar</button>
+  <p id="abrir-app" hidden><button id="app" type="button">Abrir en la app Lince</button></p>
+  <p id="solo-nav" hidden><button id="navegador" type="button" class="sec">Vincular solo este navegador</button></p>
+</main>
+<script>
+'use strict';
+const estado = document.getElementById('estado'), boton = document.getElementById('reintentar');
+async function vincular() {
+  boton.hidden = true;
+  const codigo = new URLSearchParams(location.search).get('c') || '';
+  const ua = navigator.userAgent, m = /Android [^;]+; ([^;)]+)/.exec(ua);
+  const modelo = m ? m[1].trim() : /iPhone|iPad/.exec(ua)?.[0] ?? 'navegador';
+  try {
+    const r = await fetch('/movil/emparejar', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({codigo, nombre: modelo, modelo})});
+    if (!r.ok) { estado.textContent = (await r.text()) || `Error ${r.status}`; return; }
+    location.replace('/movil'); // sin el código en el historial
+  } catch {
+    estado.textContent = 'No se pudo llegar a tu PC.';
+    boton.hidden = false;
+  }
+}
+boton.addEventListener('click', vincular);
+// En un navegador de Android el código NO se gasta solo: el vínculo tiene que quedar en la app, no en el navegador.
+const enApp = !!window.Capacitor, android = /Android/i.test(navigator.userAgent), codigoQR = new URLSearchParams(location.search).get('c') || '';
+if (!enApp && android && codigoQR) {
+  estado.textContent = 'Este QR vincula la app de Lince.';
+  document.getElementById('abrir-app').hidden = false; document.getElementById('solo-nav').hidden = false;
+  document.getElementById('app').addEventListener('click', () => { location.href = `intent://${location.host}/movil/emparejar?c=${codigoQR}#Intent;scheme=https;package=cl.lince.movil;end`; });
+  document.getElementById('navegador').addEventListener('click', () => { document.getElementById('abrir-app').hidden = document.getElementById('solo-nav').hidden = true; vincular(); });
+} else vincular();
+</script>
+</body>
+</html>

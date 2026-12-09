@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="lynxPaint" x1="90" y1="355" x2="422" y2="130" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7C4DFF"/>
+      <stop offset="48%" stop-color="#4A8DFF"/>
+      <stop offset="100%" stop-color="#2CE6F5"/>
+    </linearGradient>
+    <radialGradient id="bgGrad" cx="256" cy="180" r="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#161C29"/>
+      <stop offset="100%" stop-color="#0D1119"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="114" fill="url(#bgGrad)"/>
+  <rect x="2" y="2" width="508" height="508" rx="112" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
+  <g id="lynx-mark" transform="translate(5.12,5.04) scale(0.98)">
+    <g id="lynx-network" fill="none" stroke="url(#lynxPaint)" stroke-width="11.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M131,232 L119,98 L115.97,64.14"/>
+      <path d="M381,232 L393,98 L396.03,64.14"/>
+      <path d="M204,171 L119,98 L99,72"/>
+      <path d="M308,171 L393,98 L413,72"/>
+      <path d="M119,98 L178,193"/>
+      <path d="M393,98 L334,193"/>
+      <path d="M204,171 L131,232"/>
+      <path d="M308,171 L381,232"/>
+      <path d="M256,166 L204,171 L256,218 L204,260 L204,171"/>
+      <path d="M256,166 L308,171 L256,218 L308,260 L308,171"/>
+      <path d="M131,232 L168,254"/>
+      <path d="M381,232 L344,254"/>
+      <path d="M168,254 L204,260 L228,290 L186,286 Z"/>
+      <path d="M344,254 L308,260 L284,290 L326,286 Z"/>
+      <path d="M228,290 L231,342 L256,366"/>
+      <path d="M284,290 L281,342 L256,366"/>
+      <path d="M131,232 L101,338 L160,432 L195,376 L191,346 L228,290"/>
+      <path d="M381,232 L411,338 L352,432 L317,376 L321,346 L284,290"/>
+      <path d="M131,232 L147,296 L101,338"/>
+      <path d="M381,232 L365,296 L411,338"/>
+      <path d="M186,286 L147,296 L160,432"/>
+      <path d="M326,286 L365,296 L352,432"/>
+      <path d="M147,296 L191,346"/>
+      <path d="M365,296 L321,346"/>
+      <path d="M195,376 L223,390"/>
+      <path d="M317,376 L289,390"/>
+      <path d="M231,342 L281,342"/>
+      <path d="M256,366 L256,379"/>
+      <path d="M223,390 L256,379 L289,390"/>
+      <path d="M223,390 L234,408 L256,415 L278,408 L289,390"/>
+    </g>
+    <g id="lynx-nodes">
+      <circle cx="256" cy="218" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="204" cy="171" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="308" cy="171" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="131" cy="232" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="381" cy="232" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="147" cy="296" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="365" cy="296" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="101" cy="338" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="411" cy="338" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="160" cy="432" r="14.2" fill="url(#lynxPaint)"/>
+      <circle cx="352" cy="432" r="14.2" fill="url(#lynxPaint)"/>
+    </g>
+  </g>
+</svg>

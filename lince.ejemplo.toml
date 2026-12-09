@@ -1,0 +1,142 @@
+# Lince: catálogo de modelos (`[[modelos]]`), organigrama de puestos (`[director]` y `[[agentes]]`).
+# Casi todo se cambia desde Configuración y se aplica sin reiniciar.
+#
+# Plantillas válidas en `comando` / `reanudar`:
+#   {orq}           carpeta de datos de Lince (ruta absoluta)
+#   {sesion}        session_id del director (solo en `reanudar`)
+#   {archivo}       ruta del pedido, cuando entrada = "archivo"
+#   {pedido_corto}  "Lee el archivo <ruta> y haz lo que pide." (entrada = "archivo")
+# El prompt NUNCA va como argumento: entrada = "stdin" o "archivo".
+
+[servidor]
+puerto = 7878
+max_rondas = 6             # rondas director<->agentes por mensaje
+max_chars_resultado = 4000 # lo que el director ve de cada resultado; el resto queda en disco
+
+[proyecto]
+# Carpeta de trabajo de los agentes y bóveda de notas de la constelación. Sin esta línea: Documentos\Lince.
+# carpeta = "C:\\ruta\\a\\tus\\proyectos"
+
+# =====================================================================
+# CATÁLOGO DE MODELOS (asignables a cualquier puesto). Requiere la CLI «claude».
+# =====================================================================
+
+[[modelos]]
+id = "claude-opus"
+nombre = "Opus"
+etiqueta = "Claude Opus"
+comando = ["claude", "-p", "--model", "opus", "--output-format", "stream-json", "--verbose",
+           "--settings", "{orq}/claude-aislado.json", "--strict-mcp-config", "--disable-slash-commands",
+           "--permission-mode", "dontAsk"]
+formato = "claude-stream"
+entrada = "stdin"
+reanudar = ["--resume", "{sesion}"]
+costo = "pago"
+tiene_terminal = true
+puede_editar = true
+puede_dirigir = true
+color = "#E59A38"
+timeout_s = 900
+
+[[modelos]]
+id = "claude-sonnet"
+nombre = "Sonnet"
+etiqueta = "Claude Sonnet"
+comando = ["claude", "-p", "--model", "sonnet", "--output-format", "stream-json", "--verbose",
+           "--settings", "{orq}/claude-aislado.json", "--strict-mcp-config", "--disable-slash-commands",
+           "--permission-mode", "acceptEdits"]
+formato = "claude-stream"
+entrada = "stdin"
+reanudar = ["--resume", "{sesion}"]
+costo = "pago"
+tiene_terminal = true
+puede_editar = true
+puede_dirigir = true
+color = "#8FB8DE"
+timeout_s = 1200
+
+[[modelos]]
+id = "claude-haiku"
+nombre = "Haiku"
+etiqueta = "Claude Haiku"
+comando = ["claude", "-p", "--model", "haiku", "--output-format", "stream-json", "--verbose",
+           "--settings", "{orq}/claude-aislado.json", "--strict-mcp-config", "--disable-slash-commands",
+           "--permission-mode", "dontAsk"]
+formato = "claude-stream"
+entrada = "stdin"
+reanudar = ["--resume", "{sesion}"]
+costo = "pago"
+tiene_terminal = true
+puede_editar = true
+puede_dirigir = false
+color = "#4CC9B0"
+timeout_s = 600
+
+# ---------------------------------------------------------------------
+# Otros motores (apagados). Descomenta el que uses y pon su llave en Configuración › Llaves de API.
+# ---------------------------------------------------------------------
+# Gemini con la CLI «agy»:
+# [[modelos]]
+# id = "gemini"
+# nombre = "Gemini"
+# comando = ["agy", "--model", "MODELO", "--input-format", "stream-json", "--output-format", "stream-json"]
+# formato = "agy-stream"
+# entrada = "stdin"
+# reanudar = ["--resume", "{sesion}"]
+# costo = "cuota"
+# puede_dirigir = true
+#
+# API de NVIDIA (script incluido, sin terminal):
+# [[modelos]]
+# id = "nvidia"
+# nombre = "NVIDIA"
+# comando = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+#            "{orq}/agentes/agente-nvidia.ps1", "-Pedido", "{archivo}", "-Modelo", "PROVEEDOR/MODELO", "-Escribe"]
+# formato = "texto"
+# entrada = "archivo"
+# env_permitidas = ["NVIDIA_API_KEY"]
+# costo = "gratis"
+# puede_editar = true
+#
+# Cualquier modelo de «opencode» (DeepSeek, etc.):
+# [[modelos]]
+# id = "opencode"
+# nombre = "opencode"
+# comando = ["opencode", "run", "-m", "PROVEEDOR/MODELO", "--auto", "{pedido_corto}"]
+# formato = "texto"
+# entrada = "archivo"
+# env_permitidas = ["DEEPSEEK_API_KEY"]
+# costo = "pago"
+# tiene_terminal = true
+# puede_editar = true
+
+# =====================================================================
+# ORGANIGRAMA: quién hace qué
+# =====================================================================
+
+[director]
+id = "director"
+nombre = "Director"
+modelo_id = "claude-opus"
+color = "#E59A38"
+timeout_s = 900
+
+[[agentes]]
+id = "explorador"
+nombre = "Explorador"
+modelo_id = "claude-haiku"
+rol = "Lee el proyecto, busca referencias y resume la arquitectura o los archivos. Nunca edita."
+mcp = []
+solo_lectura = true
+color = "#4CC9B0"
+timeout_s = 600
+
+[[agentes]]
+id = "implementador"
+nombre = "Implementador"
+modelo_id = "claude-sonnet"
+rol = "Escribe y edita código con terminal completa. Para los cambios de verdad."
+mcp = []
+solo_lectura = false
+color = "#8FB8DE"
+timeout_s = 1200
