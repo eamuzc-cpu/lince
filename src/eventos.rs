@@ -40,9 +40,48 @@ impl Historial {
 }
 
 /// Solo se ven en vivo: quien se conecta tarde no los necesita (o ya tiene lo que los reemplaza).
-// `aviso_movil` también: el teléfono reconecta sin cursor y repetiría la notificación desde la foto.
-// shortcut: un aviso emitido mientras el teléfono está desconectado se pierde; guardar y usar `Last-Event-ID` si molesta.
+// `aviso_movil` también: el teléfono reconecta sin cursor y repetiría la notificación desde la foto. Lo que se pierda sin
+// conexión lo repone el anillo de abajo (`avisos_desde`), con su propio cursor (`vuelta:aid`).
 const EFIMEROS: [&str; 3] = ["chat_delta", "reinicio", "aviso_movil"];
+
+const AVISOS_MAX: usize = 200;
+const AVISOS_VIDA_MS: u64 = 24 * 3600 * 1000;
+
+/// Los últimos avisos del teléfono de todas las sesiones, con un número creciente (`aid`) puesto por el servidor: la app
+/// compara números, no relojes. `vuelta` cambia al arrancar Lince (los números vuelven a empezar).
+struct Anillo {
+    vuelta: u64,
+    ultimo: u64,
+    cola: VecDeque<Value>,
+}
+
+static AVISOS: std::sync::LazyLock<Mutex<Anillo>> = std::sync::LazyLock::new(|| Mutex::new(Anillo { vuelta: ahora_ms(), ultimo: 0, cola: VecDeque::new() }));
+
+/// Le pone `aid` y `vuelta` al aviso y lo guarda (24 h o 200, lo que llegue antes).
+fn anotar_aviso(ev: &mut Value) {
+    let mut a = AVISOS.lock().unwrap_or_else(PoisonError::into_inner);
+    a.ultimo += 1;
+    (ev["aid"], ev["vuelta"]) = (json!(a.ultimo), json!(a.vuelta));
+    let limite = ahora_ms().saturating_sub(AVISOS_VIDA_MS);
+    while a.cola.front().is_some_and(|e| e["ts"].as_u64().unwrap_or(0) < limite) || a.cola.len() >= AVISOS_MAX {
+        a.cola.pop_front();
+    }
+    a.cola.push_back(ev.clone());
+}
+
+/// `vuelta:aid` del último aviso que la app recibió; `None` si no es un cursor.
+pub fn leer_cursor_avisos(texto: &str) -> Option<(u64, u64)> {
+    let (v, n) = texto.split_once(':')?;
+    Some((v.parse().ok()?, n.parse().ok()?))
+}
+
+/// Lo que la app se perdió. Sin cursor (primera conexión) no se repite nada; con otra `vuelta` (Lince se reinició) va todo
+/// el anillo, que solo tiene avisos de esta vuelta.
+pub fn avisos_desde(cursor: Option<(u64, u64)>) -> Vec<Value> {
+    let a = AVISOS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some((vuelta, id)) = cursor else { return vec![] };
+    a.cola.iter().filter(|e| vuelta != a.vuelta || e["aid"].as_u64().unwrap_or(0) > id).cloned().collect()
+}
 
 pub fn ahora_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -106,6 +145,9 @@ impl Bus {
         ev["sesion"] = json!(self.sesion);
         // ms Unix: la UI ubica en el tiempo la bitácora y distingue lo histórico de lo en vivo.
         ev["ts"] = json!(ahora_ms());
+        if ev["t"] == "aviso_movil" {
+            anotar_aviso(&mut ev);
+        }
         if !vivo_solo {
             // Solo deja el evento en un canal: no bloquea.
             if let Some((db, destino)) = self.disco.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
@@ -205,5 +247,48 @@ mod tests {
         assert_eq!(foto.len(), ANILLO + 1);
         assert!(foto.windows(2).all(|w| w[0]["n"].as_u64() < w[1]["n"].as_u64()));
         assert_eq!(foto.last().map(|e| e["t"].clone()), Some(json!("chat")));
+    }
+
+    /// El anillo de avisos es del proceso entero y los tests corren en paralelo: cada uno busca su `cuerpo` único.
+    #[test]
+    fn el_aviso_recibe_aid_y_vuelta_y_se_puede_retomar() {
+        let bus = Bus::new("s");
+        let uno_cuerpo = format!("aviso-anillo-uno-{}", std::process::id());
+        let dos_cuerpo = format!("aviso-anillo-dos-{}", std::process::id());
+        let (_foto, mut rx) = bus.suscribir();
+
+        bus.emitir(json!({"t":"aviso_movil","tipo":"fallo","titulo":"x","cuerpo":uno_cuerpo.clone()}));
+        let uno = rx.try_recv().expect("el primer aviso llega en vivo");
+        let (aid_uno, vuelta) = (uno["aid"].as_u64().expect("el aviso trae aid"), uno["vuelta"].as_u64().expect("el aviso trae vuelta"));
+        assert_eq!(uno["cuerpo"], json!(uno_cuerpo));
+
+        bus.emitir(json!({"t":"aviso_movil","tipo":"fallo","titulo":"x","cuerpo":dos_cuerpo.clone()}));
+        let dos = rx.try_recv().expect("el segundo aviso llega en vivo");
+        let aid_dos = dos["aid"].as_u64().expect("el segundo también trae aid");
+        assert!(aid_dos > aid_uno, "el segundo aviso lleva un aid mayor");
+        assert_eq!(dos["vuelta"].as_u64(), Some(vuelta), "misma ejecución, misma vuelta");
+
+        assert!(avisos_desde(None).is_empty(), "sin cursor no se repite nada");
+
+        let desde_uno = avisos_desde(Some((vuelta, aid_uno)));
+        assert!(desde_uno.iter().any(|e| e["cuerpo"] == json!(dos_cuerpo)), "el segundo está después del cursor");
+        assert!(!desde_uno.iter().any(|e| e["cuerpo"] == json!(uno_cuerpo)), "el primero ya se había recibido");
+
+        let otra_vuelta = avisos_desde(Some((vuelta + 1, 0)));
+        assert!(otra_vuelta.iter().any(|e| e["cuerpo"] == json!(uno_cuerpo)), "otra vuelta: va todo el anillo (primero)");
+        assert!(otra_vuelta.iter().any(|e| e["cuerpo"] == json!(dos_cuerpo)), "otra vuelta: va todo el anillo (segundo)");
+
+        // Efímero: la foto de quien se conecta tarde no lo repite.
+        let (foto, _rx) = bus.suscribir();
+        assert!(foto.iter().all(|e| e["t"] != "aviso_movil"), "los avisos no viajan en la foto");
+        assert!(!foto.iter().any(|e| e["cuerpo"] == json!(uno_cuerpo)));
+    }
+
+    #[test]
+    fn el_cursor_de_avisos_se_lee_estricto() {
+        assert_eq!(leer_cursor_avisos("5:7"), Some((5, 7)));
+        for malo in ["x", "5", "5:x", "5:7:9", ""] {
+            assert_eq!(leer_cursor_avisos(malo), None, "{malo:?} no es un cursor");
+        }
     }
 }

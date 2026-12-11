@@ -32,8 +32,9 @@ const marcar = (b, e) => {
   if (!b.classList.contains('breve')) b.lastChild.textContent = TXT[e];
 };
 
-export function crearEscena(caja, tocar) {
+export function crearEscena(caja, tocar, tocarSis = () => {}) {
   let agentes = [], director = '', visible = false, tres = null, plano = null, cargando = null, turno = 0, firma = '', tCalidad = 0;
+  let hijosDatos = []; // los sistemas hijos (`/api/movil/sistemas`): se dibujan en el mismo universo
   const op = {vista: '3d', calidad: 3, velocidad: 1, etiquetas: 'siempre', tamano: 1, pulsos: true, rotar: true, reducir: false};
   const estados = new Map();
   const estadoDe = id => agentes.find(a => a.id === id)?.activo === false ? 'apagado' : estados.get(id) ?? 'reposo';
@@ -73,7 +74,7 @@ export function crearEscena(caja, tocar) {
     render.setPixelRatio(Math.min(devicePixelRatio, Q.pr));
     const rotulos = new CSS2DRenderer(); rotulos.domElement.className = 'etiquetas';
     caja.append(render.domElement, rotulos.domElement);
-    const escena = new THREE.Scene(), camara = new THREE.PerspectiveCamera(50, 1, 0.1, 600);
+    const escena = new THREE.Scene(), camara = new THREE.PerspectiveCamera(50, 1, 0.1, 1500);
     const control = new OrbitControls(camara, caja); // 1 dedo gira, 2 dedos acercan o alejan (sin desplazar)
     control.enablePan = false; control.enableDamping = true;
 
@@ -149,6 +150,52 @@ export function crearEscena(caja, tocar) {
     for (const c of cuerpos.values()) if (c.orb) colocar(c);
     escena.updateMatrixWorld(true);
 
+    /* ---------- sistemas hijos (v28): un solo universo, como el escritorio ---------- */
+    const universo = new THREE.Group(); escena.add(universo); // fuera de `sistema`: no se balancean
+    const ESCALA = 0.036; // el escritorio los pone a 2400–3300 u de un principal de ~350; aquí el principal mide ~13: quedan a ~90–120
+    const COL_SIS = {trabajando: 0xE59A38, aprobacion: 0x4CC9B0, error: 0xD9534F, pausado: 0x8E999C, listo: 0x8E999C, inactivo: 0x5A6467};
+    const E_SIS = {trabajando: 'activo', aprobacion: 'esperando', error: 'error', pausado: 'reposo', listo: 'reposo', inactivo: 'apagado'};
+    const hijos = new Map();
+    let focoHijo = null, modoVista = 'principal';
+    const mundoDe = (s, i, n) => s.pos ? new THREE.Vector3(s.pos[0] * ESCALA, s.pos[1] * ESCALA, s.pos[2] * ESCALA)
+      : new THREE.Vector3(Math.cos(i / n * 2 * Math.PI) * 100, 0, Math.sin(i / n * 2 * Math.PI) * 100);
+    const etiquetasHijos = () => { for (const [id, x] of hijos) x.etiq.b.classList.toggle('oculto', !(modoVista === 'todos' || focoHijo === id)); };
+    const quitarHijo = x => {
+      universo.remove(x.g); const k = tocables.indexOf(x.m); if (k >= 0) tocables.splice(k, 1);
+      x.g.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); x.etiq.b.remove();
+    };
+    /** Pone, actualiza o quita estrellas para que coincidan con `lista`. Con calidad 1 sin halo ni sondas. */
+    function ponerHijos(lista) {
+      const ids = new Set(lista.map(s => s.id));
+      for (const [id, x] of hijos) if (!ids.has(id)) { quitarHijo(x); hijos.delete(id); }
+      lista.forEach((s, i) => {
+        const color = COL_SIS[s.estado] ?? COL_SIS.inactivo, firmaEq = s.equipo.map(e => e.id + e.detenido).join();
+        let x = hijos.get(s.id);
+        if (x && x.firmaEq !== firmaEq) { quitarHijo(x); hijos.delete(s.id); x = null; }
+        if (!x) {
+          const g = new THREE.Group(); g.position.copy(mundoDe(s, i, lista.length)); universo.add(g);
+          const m = esfera(2.2, color, 0.9, Math.min(3, Q.detalle + 1)); m.userData = {id: s.id, hijo: true}; g.add(m); tocables.push(m);
+          const hl = Q.detalle >= 1 ? halo(color, 20, 0.7) : null; if (hl) m.add(hl);
+          const sondas = Q.detalle >= 1 ? s.equipo.slice(0, 8).map((e, k) => {
+            const pivote = new THREE.Group(); pivote.rotation.set(0.4 + k * 0.5, k, 0.2 * k); g.add(pivote);
+            const sm = esfera(0.55, e.detenido ? COL_SIS.inactivo : color, 0.4, 0); pivote.add(sm);
+            const sonda = {sm, r: 5 + k * 0.9, fase: k * 1.7, per: 7 + k * 2};
+            sm.position.set(Math.cos(sonda.fase) * sonda.r, 0, Math.sin(sonda.fase) * sonda.r);
+            return sonda;
+          }) : [];
+          const a = {id: s.id, nombre: s.nombre, color: '#' + color.toString(16).padStart(6, '0'), modelo: ''};
+          const b = etiqueta(a, tocarSis, true), o = new CSS2DObject(b); o.position.set(0, 3.8, 0); g.add(o);
+          x = {g, m, hl, sondas, etiq: {b, o}, firmaEq}; hijos.set(s.id, x);
+        }
+        x.estado = s.estado;
+        x.m.material.color.setHex(color); if (x.m.material.emissive) { x.m.material.emissive.setHex(color); x.m.material.emissiveIntensity = ['trabajando', 'aprobacion', 'error'].includes(s.estado) ? 0.9 : 0.3; }
+        if (x.hl) x.hl.material.color.setHex(color);
+        marcar(x.etiq.b, E_SIS[s.estado] ?? 'apagado');
+      });
+      etiquetasHijos();
+    }
+    ponerHijos(hijosDatos);
+
     const medir = () => {
       const w = caja.clientWidth, h = caja.clientHeight;
       if (!w || !h) return;
@@ -174,12 +221,12 @@ export function crearEscena(caja, tocar) {
     };
     // Encuadre: se acerca o aleja la cámara hasta que las órbitas proyectadas ocupen el ancho y el alto (menos el margen de las
     // etiquetas). Con `reiniciar` además vuelve al ángulo de partida (doble toque); si no, conserva el ángulo que dejó el dedo.
-    const encuadrar = reiniciar => {
+    const encuadrar = (reiniciar, extra = null) => {
       const w = caja.clientWidth || w0, h = caja.clientHeight || h0;
       const alto = enPlano ? 1.25 : 0.95, dir = new THREE.Vector3();
       if (reiniciar || !control._vista) dir.set(0, Math.sin(alto), Math.cos(alto)); else dir.copy(camara.position).normalize();
       control.target.set(0, 0, 0);
-      const pts = muestras(); let dist = Math.max(20, camara.position.length() || 60);
+      const pts = extra ?? muestras(); let dist = Math.max(extra ? 150 : 20, camara.position.length() || 60);
       for (let i = 0; i < 8; i++) {
         camara.position.copy(dir).multiplyScalar(dist); camara.lookAt(0, 0, 0); camara.updateMatrixWorld(true); camara.updateProjectionMatrix();
         let mx = 0, my = 0;
@@ -192,7 +239,23 @@ export function crearEscena(caja, tocar) {
       control.minDistance = dist * 0.45; control.maxDistance = dist * 1.7;
       control.update();
     };
-    const ro = new ResizeObserver(() => { medir(); encuadrar(false); }); ro.observe(caja); medir(); encuadrar(true);
+    const ro = new ResizeObserver(() => { medir(); if (modoVista === 'principal') encuadrar(false); }); ro.observe(caja); medir(); encuadrar(true);
+
+    /* Vuelo de cámara entre encuadres (principal, todos, un sistema). Con «Reducido» o sin dibujar, salta de una vez. */
+    let vuelo = null, corriendo = false;
+    const aplicarPose = p => { camara.position.copy(p.p); control.target.copy(p.t); control.minDistance = p.min; control.maxDistance = p.max; control.update(); };
+    const poseEncuadre = (reiniciar, pts) => {
+      const p0 = camara.position.clone(), t0 = control.target.clone();
+      encuadrar(reiniciar, pts);
+      const pose = {p: camara.position.clone(), t: control.target.clone(), min: control.minDistance, max: control.maxDistance};
+      camara.position.copy(p0); control.target.copy(t0);
+      return pose;
+    };
+    const volarA = pose => {
+      if (op.reducir || !corriendo) { vuelo = null; aplicarPose(pose); return; }
+      control.minDistance = 0.1; control.maxDistance = 5000; // durante el vuelo el control no recorta la distancia
+      vuelo = {t: 0, p0: camara.position.clone(), t0: control.target.clone(), pose};
+    };
 
     // Toque en un orbe (abre su hoja): solo si el dedo no se movió. Doble toque en el vacío: recentrar.
     const rayo = new THREE.Raycaster(), punto = new THREE.Vector2();
@@ -206,7 +269,8 @@ export function crearEscena(caja, tocar) {
       const hit = rayo.intersectObjects(tocables)[0];
       if (hit) {
         const id = hit.object.userData.id;
-        if (op.etiquetas === 'tocar') { const b = nodos.get(id); b.classList.add('ver'); clearTimeout(tVer); tVer = setTimeout(() => b.classList.remove('ver'), 3000); }
+        if (hit.object.userData.hijo) tocarSis(id);
+        else if (op.etiquetas === 'tocar') { const b = nodos.get(id); b.classList.add('ver'); clearTimeout(tVer); tVer = setTimeout(() => b.classList.remove('ver'), 3000); }
         else tocar(id);
       } else if (performance.now() - ultimo < 350) encuadrar(true);
       ultimo = performance.now();
@@ -311,6 +375,17 @@ export function crearEscena(caja, tocar) {
         s.vel.forEach((v, j) => a.setXYZ(j, v.x * s.t, v.y * s.t, v.z * s.t));
         a.needsUpdate = true; s.pts.material.opacity = 1 - s.t / 0.6;
       }
+      for (const x of hijos.values()) {
+        const e = x.estado, vivo = op.reducir ? 0 : 1;
+        x.m.scale.setScalar(1 + vivo * (e === 'trabajando' ? 0.12 * Math.sin(t * 5) : e === 'aprobacion' || e === 'error' ? 0.1 * Math.sin(t * 8) : 0));
+        if (x.hl) x.hl.material.opacity = e === 'inactivo' ? 0.12 : 0.5 + vivo * 0.2 * Math.sin(t * 3);
+        for (const s of x.sondas) { s.fase += dt * giro * (Math.PI * 2 / s.per) * (e === 'trabajando' ? 3 : 1); s.sm.position.set(Math.cos(s.fase) * s.r, 0, Math.sin(s.fase) * s.r); }
+      }
+      if (vuelo) {
+        vuelo.t = Math.min(1, vuelo.t + dt / 0.9); const k = vuelo.t * vuelo.t * (3 - 2 * vuelo.t);
+        camara.position.lerpVectors(vuelo.p0, vuelo.pose.p, k); control.target.lerpVectors(vuelo.t0, vuelo.pose.t, k);
+        if (vuelo.t >= 1) { aplicarPose(vuelo.pose); vuelo = null; }
+      }
       control.update();
       if (cuadro % 2 === 0) colocarEtiquetas();
       render.render(escena, camara); rotulos.render(escena, camara);
@@ -319,7 +394,24 @@ export function crearEscena(caja, tocar) {
       nodos,
       /** Para las pruebas: cuánto del ancho y del alto ocupan las órbitas proyectadas (0–1) con la cámara actual. */
       diag: () => { const pts = muestras(); let mx = 0, my = 0; camara.updateMatrixWorld(true); for (const p of pts) { tmp.copy(p).project(camara); mx = Math.max(mx, Math.abs(tmp.x)); my = Math.max(my, Math.abs(tmp.y)); } return {ancho: mx, alto: my}; },
-      activar: on => { antes = performance.now(); render.setAnimationLoop(on ? paso : null); if (on) { medir(); encuadrar(false); } },
+      activar: on => { corriendo = on; antes = performance.now(); render.setAnimationLoop(on ? paso : null); if (on) { medir(); if (modoVista === 'principal') encuadrar(false); } },
+      hijos: ponerHijos,
+      /** `principal`, `todos` o el id de un sistema. Devuelve false si no hay a dónde volar (id desconocido). */
+      volar: id => {
+        if (id === 'principal') { modoVista = 'principal'; focoHijo = null; etiquetasHijos(); volarA(poseEncuadre(true)); return true; }
+        if (id === 'todos') {
+          modoVista = 'todos'; focoHijo = null; etiquetasHijos();
+          const pts = [...muestras()], d = new THREE.Vector3(5, 0, 5);
+          for (const x of hijos.values()) pts.push(x.g.position.clone().add(d), x.g.position.clone().sub(d));
+          volarA(poseEncuadre(true, pts)); return true;
+        }
+        const x = hijos.get(id); if (!x) return false;
+        modoVista = 'hijo'; focoHijo = id; etiquetasHijos();
+        const t = x.g.position.clone();
+        volarA({p: t.clone().addScaledVector(new THREE.Vector3(0, 0.55, 1).normalize(), 42), t, min: 9, max: 100}); return true;
+      },
+      /** Para las pruebas: dónde está la cámara y qué mira. */
+      camara: () => ({p: camara.position.toArray(), t: control.target.toArray(), modo: modoVista, foco: focoHijo, hijos: hijos.size, sondas: [...hijos.values()].reduce((n, x) => n + x.sondas.length, 0)}),
       pulso: (id, vuelta) => { if (!op.reducir && op.pulsos && cuerpos.has(id)) crearPulso(id, vuelta); },
       quitar: () => {
         render.setAnimationLoop(null); ro.disconnect(); control.dispose(); clearTimeout(tVer);
@@ -355,6 +447,11 @@ export function crearEscena(caja, tocar) {
     estado(id, e) { estados.set(id, e); const b = (tres ?? plano)?.nodos.get(id); if (b) marcar(b, estadoDe(id)); },
     pulso(id, vuelta) { (tres ?? plano)?.pulso(id, vuelta); },
     diag: () => tres?.diag(),
+    camara: () => tres?.camara() ?? null,
+    /** Los sistemas hijos con sus subagentes; en 2D y sin WebGL solo se guardan (las fichas se abren desde la barra). */
+    sistemas(lista) { hijosDatos = lista; tres?.hijos(lista); },
+    /** `principal`, `todos` o un id de sistema. false si la cámara no puede volar (2D, sin WebGL o id desconocido). */
+    volar(id) { return !!tres?.volar(id); },
     configurar(nuevas) {
       const {vista, calidad} = op;
       Object.assign(op, nuevas); rotulado();

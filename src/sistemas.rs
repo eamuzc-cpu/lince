@@ -55,6 +55,12 @@ pub struct Propuesta {
     pub presupuesto: Option<PresupuestoPedido>,
     /// Equipo elegido por ti: el director hijo no puede cambiarlo. Vacío: lo arma él.
     pub equipo: Vec<SubPropuesto>,
+    /// MCP de `mcp/` que reciben todos sus subagentes (Lince comprueba que existan).
+    pub mcp: Vec<String>,
+    /// Relanzarlo solo cada tantas horas tras su primer «Lanzar» (0: nunca).
+    pub cada_horas: u32,
+    /// Programado y sin archivos: su entrega se aprueba y guarda sola (p. ej. un tutor diario que publica por MCP).
+    pub auto_aprobar: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -196,7 +202,18 @@ pub struct Sistema {
     pub version: u32,
     pub versiones: Vec<crate::mejora::Version>,
     pub metricas: Vec<crate::mejora::Metrica>,
+    /// MCP de tu carpeta `mcp/` que reciben todos sus subagentes (los que tú aprobaste al lanzarlo).
+    pub mcp: Vec<String>,
+    /// Se vuelve a lanzar solo cada tantas horas (0: nunca). Solo si terminó: nunca uno propuesto, en espera o pausado.
+    pub cada_horas: u32,
+    /// Cuándo toca el próximo lanzamiento automático (unix, segundos).
+    pub proxima: u64,
+    /// Ronda programada que no tocó archivos: se aprueba y va al historial sin esperarte.
+    pub auto_aprobar: bool,
 }
+
+/// Lo más espaciado que se puede programar: 90 días.
+pub const MAX_CADA_HORAS: u32 = 24 * 90;
 
 fn recorte(s: &str) -> String {
     s.trim().chars().take(MAX_TEXTO).collect()
@@ -327,10 +344,13 @@ pub fn validar(texto: &str, cfg: &Config, base: &Path, protegidas: &[PathBuf]) -
             modelo,
             contrato: Contrato { objetivo, fuera_de_alcance: recorte(&p.fuera_de_alcance), carpeta, criterio_exito: recorte(&p.criterio_exito) },
             escribe,
-            permanente: p.permanente,
             presupuesto: Some(presupuesto),
             equipo,
             equipo_fijo,
+            mcp: p.mcp.iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect(),
+            cada_horas: p.cada_horas.min(MAX_CADA_HORAS),
+            permanente: p.permanente || p.cada_horas > 0,
+            auto_aprobar: p.auto_aprobar,
             ..Sistema::default()
         },
         avisos,
@@ -429,6 +449,8 @@ pub fn configuracion(principal: &Config, s: &Sistema) -> Option<Config> {
                 // En solo lectura, ni un MCP que tu equipo no tenga (algunos escriben: notas, archivos).
                 let mcp: Vec<String> = sub.mcp.iter().filter(|m| !a.solo_lectura || principal.activos().any(|p| p.mcp.contains(m))).cloned().collect();
                 crate::importados::vestir(&mut a, i, &sub.id, def, &mcp);
+            } else if s.importado.is_none() {
+                crate::importados::dar_mcp(&mut a, &s.mcp);
             }
             Some(a)
         })
@@ -447,8 +469,13 @@ pub fn contrato_texto(s: &Sistema) -> String {
     let usadas: Vec<String> = s.ordenes_sub.iter().map(|(sub, n)| format!("{sub} {n}/{MAX_ORDENES_SUB}")).collect();
     let usadas = if usadas.is_empty() { "ninguna todavía".to_string() } else { usadas.join(", ") };
     let tarea = if s.tarea.is_empty() { String::new() } else { format!("\nTarea actual: {}", s.tarea) };
+    let mcp = if s.mcp.is_empty() || s.importado.is_some() {
+        String::new()
+    } else {
+        format!("\nHerramientas MCP de cada subagente: {} (se llaman mcp__<nombre>__<herramienta>; lo que esas herramientas guarden por su cuenta está permitido).", s.mcp.join(", "))
+    };
     format!(
-        "<contrato_de_mision inmutable=\"si\">\nSistema: {}\nObjetivo: {}{tarea}\nFuera de alcance: {}\nCarpeta del encargo: {}\n{escribir}\nCriterio de éxito: {}\nPresupuesto: {} rondas del director (usadas {}); aparte, hasta {MAX_ORDENES_SUB} órdenes por subagente (usadas: {usadas}); {} tokens y {} minutos en total.\n</contrato_de_mision>",
+        "<contrato_de_mision inmutable=\"si\">\nSistema: {}\nObjetivo: {}{tarea}\nFuera de alcance: {}\nCarpeta del encargo: {}\n{escribir}{mcp}\nCriterio de éxito: {}\nPresupuesto: {} rondas del director (usadas {}); aparte, hasta {MAX_ORDENES_SUB} órdenes por subagente (usadas: {usadas}); {} tokens y {} minutos en total.\n</contrato_de_mision>",
         s.nombre,
         s.contrato.objetivo,
         if s.contrato.fuera_de_alcance.is_empty() { "todo lo que no pida el objetivo" } else { &s.contrato.fuera_de_alcance },

@@ -231,6 +231,14 @@ fn aplicar_texto_inexistente_o_vacio_da_none() {
 // ---------- 4. Memoria en disco ----------
 
 #[tokio::test]
+async fn guardar_sesion_crea_la_carpeta_si_falta() {
+    let dir = dir_temporal().join("nunca-iniciada");
+    let m = Memoria::new(dir);
+    m.guardar_sesion("principal", "abc-123").await;
+    assert_eq!(m.leer_sesion("principal").await.as_deref(), Some("abc-123"), "sin la carpeta se perdía el id de sesión");
+}
+
+#[tokio::test]
 async fn memoria_agrega_con_meta_y_no_duplica() {
     let dir = dir_temporal();
     let m = Memoria::new(dir.clone());

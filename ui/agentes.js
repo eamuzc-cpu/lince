@@ -1,5 +1,43 @@
 /* Pestaña AGENTES (v23): los sistemas hijos, su contrato, su presupuesto y su ciclo de vida.
-   Todo texto del servidor (que en buena parte escribieron modelos) entra con textContent. */
+   Todo texto del servidor (que en buena parte escribieron modelos) entra con textContent, salvo los informes, que pasan
+   por md() (marked + DOMPurify). */
+import {md} from '/md.js';
+
+const SVG = 'http://www.w3.org/2000/svg';
+/** Disco de oro estilo Voyager (dibujo propio): surcos, mapa de púlsares, átomo de hidrógeno, disco con aguja y onda. */
+function discoDeOro() {
+  const el = (n, a = {}) => { const e = document.createElementNS(SVG, n); for (const [k, v] of Object.entries(a)) e.setAttribute(k, String(v)); return e; };
+  const svg = el('svg', {viewBox: '-100 -100 200 200', class: 'disco-oro', 'aria-hidden': 'true'});
+  const grad = el('radialGradient', {id: 'disco-oro-luz', cx: '34%', cy: '28%', r: '82%'});
+  for (const [o, c] of [[0, '#f7e2a0'], [.4, '#d3a43c'], [.78, '#8f6418'], [1, '#5a3b0b']]) grad.append(el('stop', {offset: o, 'stop-color': c}));
+  svg.append(el('defs'), el('circle', {r: 98, fill: 'url(#disco-oro-luz)'}));
+  svg.firstChild.append(grad);
+  for (let r = 29; r < 96; r += 2.1) svg.append(el('circle', {r: r.toFixed(1), fill: 'none', stroke: 'rgba(58,34,4,.26)', 'stroke-width': .35}));
+  const g = el('g', {fill: 'none', stroke: 'rgba(52,30,4,.8)', 'stroke-width': .8, 'stroke-linecap': 'round'});
+  // Mapa de púlsares: líneas desde un punto, cada una con su marca al final.
+  for (const [a, l] of [[5, 26], [28, 18], [52, 24], [79, 14], [104, 21], [131, 16], [158, 25], [186, 13], [211, 20], [237, 17], [266, 27], [292, 15], [318, 22], [343, 19]]) {
+    const r = a * Math.PI / 180, x = -44 + Math.cos(r) * l, y = 34 + Math.sin(r) * l, px = -Math.sin(r) * 2, py = Math.cos(r) * 2;
+    g.append(el('line', {x1: -44, y1: 34, x2: x.toFixed(1), y2: y.toFixed(1)}), el('line', {x1: (x - px).toFixed(1), y1: (y - py).toFixed(1), x2: (x + px).toFixed(1), y2: (y + py).toFixed(1)}));
+  }
+  // Hidrógeno: dos estados unidos por una línea.
+  g.append(el('circle', {cx: 34, cy: 46, r: 5}), el('circle', {cx: 56, cy: 46, r: 5}), el('line', {x1: 39, y1: 46, x2: 51, y2: 46}),
+    el('circle', {cx: 34, cy: 46, r: .9, fill: 'rgba(52,30,4,.8)'}), el('circle', {cx: 56, cy: 46, r: .9, fill: 'rgba(52,30,4,.8)'}));
+  // El disco con su aguja, visto de frente y de canto.
+  g.append(el('circle', {cx: -40, cy: -40, r: 15}), el('circle', {cx: -40, cy: -40, r: 2.5}), el('line', {x1: -63, y1: -60, x2: -45, y2: -44}),
+    el('rect', {x: -58, y: -16, width: 36, height: 3}), el('line', {x1: -60, y1: -22, x2: -40, y2: -16}));
+  // Una onda cuadrada (cómo leer la imagen).
+  g.append(el('path', {d: 'M18 -44 h6 v-8 h6 v8 h6 v-8 h6 v8 h6 v-8 h6 v8 h6'}), el('rect', {x: 22, y: -30, width: 34, height: 22}),
+    el('line', {x1: 26, y1: -24, x2: 52, y2: -24}), el('line', {x1: 26, y1: -19, x2: 52, y2: -19}), el('line', {x1: 26, y1: -14, x2: 52, y2: -14}));
+  svg.append(g, el('circle', {r: 24, fill: 'rgba(70,44,8,.12)', stroke: 'rgba(52,30,4,.55)', 'stroke-width': .6}), el('circle', {r: 2.6, fill: '#2a1a04'}));
+  return svg;
+}
+/** Un .md del historial: separa la cabecera (fecha, decisión) del texto. */
+function leerHistorial(texto) {
+  const m = /^---\n([\s\S]*?)\n---\n?/.exec(texto ?? ''), cab = {};
+  for (const l of (m?.[1] ?? '').split('\n')) { const i = l.indexOf(':'); if (i > 0) cab[l.slice(0, i).trim()] = l.slice(i + 1).trim(); }
+  return {cab, cuerpo: m ? texto.slice(m[0].length) : texto ?? ''};
+}
+const CLAVE_CARPETA_ENTREGAS = 'lince.entregas-carpeta';
 const FASES = {propuesto: 'propuesto', corriendo: 'trabajando', listo: 'listo', pausado: 'en pausa', interrumpido: 'interrumpido', espera: 'espera tu aprobación',
   cumplido: 'cumplido', rechazado: 'rechazado', apagado: 'apagado', error: 'error', archivado: 'archivado'};
 const pedir = async (metodo, url, cuerpo) => {
@@ -17,18 +55,75 @@ const miles = n => n >= 1e6 ? `${+(n / 1e6).toFixed(1)} M` : n >= 1000 ? `${Math
 /* Fases en las que se revisa el entorno antes de poner al sistema a trabajar. */
 const CHEQUEO = ['propuesto', 'listo', 'pausado', 'interrumpido', 'apagado', 'error'];
 
-export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActiva, visible, elegir, antesDeLanzar, alLanzar, alVerArchivados}) {
+const CLAVE_GRUPOS = 'lince.grupos', PURPURA = '#9B5DE5';
+/** Grupos de sistemas agénticos (v29): {lista: [{id, nombre, color}], de: {sistema: grupo}}. Viven en esta ventana (localStorage). */
+function leerGrupos() {
+  try { const g = JSON.parse(localStorage.getItem(CLAVE_GRUPOS)); if (g?.lista && g?.de) return g; } catch { /* dañado: se empieza de cero */ }
+  return null;
+}
+
+export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActiva, visible, elegir, antesDeLanzar, alLanzar, alVerArchivados, chats = () => [], irAChat = () => {}}) {
   let verArchivados = false;
   try { verArchivados = localStorage.getItem('lince.ver-archivados') === '1'; } catch { /* sin almacenamiento */ }
+  let grupos = leerGrupos();
+  const sembrar = () => { // primera vez: los que hacen video van juntos en «Audiovisual»
+    if (grupos) return;
+    const av = datos.sistemas.filter(s => /beta|marketing/i.test(s.nombre));
+    grupos = {lista: av.length ? [{id: 'audiovisual', nombre: 'Audiovisual', color: PURPURA}] : [], de: Object.fromEntries(av.map(s => [s.id, 'audiovisual']))};
+    guardarGrupos(false);
+  };
+  function guardarGrupos(avisarEscena = true) {
+    try { localStorage.setItem(CLAVE_GRUPOS, JSON.stringify(grupos)); } catch { /* sin almacenamiento */ }
+    if (avisarEscena) { oyente?.(datos.sistemas); pintar(); }
+  }
+  /** Crear o editar un grupo: nombre y color de su nebulosa. */
+  function editarGrupo(g = null) {
+    abrirModal(g ? 'Editar grupo' : 'Nuevo grupo de sistemas', (c, cerrar) => {
+      const nom = h('input', {type: 'text', maxlength: '40', placeholder: 'Ej.: Audiovisual', value: g?.nombre ?? ''});
+      const col = h('input', {type: 'color', value: g?.color ?? PURPURA, 'aria-label': 'Color de la nebulosa'});
+      const ok = () => {
+        const nombre = nom.value.trim(); if (!nombre) { nom.focus(); return; }
+        if (g) Object.assign(g, {nombre, color: col.value});
+        else grupos.lista.push({id: 'g' + Date.now().toString(36), nombre, color: col.value});
+        guardarGrupos(); cerrar();
+      };
+      nom.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
+      c.append(h('div', {class: 'cuerpo'}, h('label', {class: 'ag-campo'}, 'Nombre ', nom), h('label', {class: 'ag-campo'}, 'Color de la nebulosa ', col)),
+        h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrar}), h('button', {class: 'btn pri', type: 'button', text: g ? 'Guardar' : 'Crear', onclick: ok})));
+    });
+  }
+  async function quitarGrupo(g) {
+    if (!await confirmar('Quitar grupo', `Los sistemas de «${g.nombre}» quedan sueltos; no se borra ningún sistema.`, 'Quitar grupo')) return;
+    grupos.lista = grupos.lista.filter(x => x !== g);
+    for (const [s, id] of Object.entries(grupos.de)) if (id === g.id) delete grupos.de[s];
+    guardarGrupos();
+  }
+  const grupoDe = s => grupos?.lista.find(g => g.id === grupos.de[s.id]) ?? null;
+  /** Selector de grupo de una tarjeta. */
+  function selectorGrupo(s) {
+    const sel = h('select', {class: 'ag-grupo-sel', 'aria-label': `Grupo de ${s.nombre}`},
+      h('option', {value: '', text: 'Sin grupo'}), ...grupos.lista.map(g => h('option', {value: g.id, text: g.nombre})), h('option', {value: '+', text: 'Nuevo grupo…'}));
+    sel.value = grupoDe(s)?.id ?? '';
+    sel.addEventListener('change', () => {
+      if (sel.value === '+') { sel.value = grupoDe(s)?.id ?? ''; editarGrupo(); return; }
+      if (sel.value) grupos.de[s.id] = sel.value; else delete grupos.de[s.id];
+      guardarGrupos();
+    });
+    return sel;
+  }
   let datos = {sistemas: [], modelos: [], max_activos: 3, max_ordenes: 8}, reloj = 0, pedido = 0, oyente = null;
   const abiertos = new Set(), notas = new Map(), bitacoras = new Map();
+  // Tarjetas abiertas o minimizadas (v29), recordadas entre sesiones. La clave «*» cambia el valor por defecto (las pruebas la usan).
+  let desplegadas;
+  try { desplegadas = new Map(Object.entries(JSON.parse(localStorage.getItem('lince.sistemas-abiertos')) ?? {})); } catch { desplegadas = new Map(); }
+  const guardarDesplegadas = () => { try { localStorage.setItem('lince.sistemas-abiertos', JSON.stringify(Object.fromEntries(desplegadas))); } catch { /* sin almacenamiento */ } };
 
   async function cargar() {
     const n = ++pedido;
     try {
       const d = await pedir('GET', '/api/sistemas');
       if (n !== pedido) return; // llegó otra carga más nueva
-      datos = d; pintar(); oyente?.(datos.sistemas);
+      datos = d; sembrar(); pintar(); oyente?.(datos.sistemas);
     } catch (e) { if (n === pedido) caja.replaceChildren(h('p', {class: 'ag-vacio', text: `No se pudieron leer los sistemas: ${e.message}`})); }
   }
   /** Algo cambió en el servidor: se relee (agrupando ráfagas). */
@@ -64,7 +159,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         cargar(); return false;
       }
       abrirModal('Antes de lanzar', (m, cerrar) => {
-        const ir = extra => async () => { cerrar(); if (await arrancar(s, nombre, {...cuerpo, ...extra}) && nombre === 'lanzar') alLanzar(s.id); };
+        const ir = extra => async () => { cerrar(); if (await arrancar(s, nombre, {...cuerpo, ...extra}) && naciendo) alLanzar(s.id); };
         const b = (texto, alPulsar, clase = '') => h('button', {class: `btn ${clase}`, type: 'button', text: texto, onclick: alPulsar});
         m.append(h('div', {class: 'cuerpo'}, h('p', {text: `${e.datos.confirmar}\n\nEn solo lectura puede investigar y proponer, pero no cambiará archivos.`})),
           h('footer', {}, b('Cancelar', cerrar), ...(e.datos.puede_esperar ? [b('Esperar', ir({esperar: true}))] : []), b('Seguir en solo lectura', ir({solo_lectura: true}), 'pri')));
@@ -171,8 +266,8 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     }));
     // Solo el primer lanzamiento se celebra: reanudar no es nacer.
     if (s.en_cola) b.push(boton('Dejar de esperar', () => accion(s.id, 'apagar')));
-    else if (f === 'propuesto') {
-      const bl = boton('Lanzar', () => preparando(s, bl, async () => { if (await arrancar(s, 'lanzar')) alLanzar(s.id); }), 'pri');
+    else if (['propuesto', 'cumplido', 'rechazado', 'archivado'].includes(f) && !s.importado) {
+      const bl = boton(f === 'propuesto' ? 'Lanzar' : 'Volver a lanzar', () => preparando(s, bl, async () => { if (await arrancar(s, 'lanzar') && f === 'propuesto') alLanzar(s.id); }), 'pri'); // la nave solo nace una vez
       bl.dataset.lanzar = '';
       bloquear(s, bl);
       b.push(bl);
@@ -184,7 +279,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       revertir();
     }
     if (f === 'espera') b.push(boton('Revisar entrega', () => entrega(s), 'pri'));
-    if (f !== 'archivado') b.push(boton('Editar', () => nuevo(s, true)));
+    b.push(boton('Editar', () => nuevo(s, true)));
     for (const [respaldo, agente] of s.respaldos ?? []) b.push(boton(`Deshacer «${agente}»`, () => accion(s.id, 'deshacer-definicion', {respaldo})));
     if (['cumplido', 'rechazado'].includes(f)) revertir();
     if (!['corriendo', 'propuesto', 'espera', 'archivado'].includes(f)) b.push(boton('Archivar', () => accion(s.id, 'archivar')));
@@ -256,15 +351,23 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     const det = h('details', {class: 'ag-contrato'}, h('summary', {text: 'Contrato'}),
       ...[['Objetivo', s.contrato.objetivo], ['Fuera de alcance', s.contrato.fuera_de_alcance || 'todo lo que no pida el objetivo'], ['Carpeta', s.contrato.carpeta],
         ['Éxito', s.contrato.criterio_exito || 'el objetivo cumplido y verificado'], ['Escritura', s.escribe ? 'sí, solo dentro de la carpeta' : 'no (solo lectura)'],
-        ['Reglas', s.rol || '—'], ['Duración', s.permanente ? 'permanente' : 'efímero: se archiva al decidir su entrega']]
+        ['Reglas', s.rol || '—'], ...(s.importado ? [] : [['MCP', s.mcp?.length ? s.mcp.join(', ') : 'ninguno']]),
+        ...(s.cada_horas ? [['Informa', `cada ${s.cada_horas % 24 ? s.cada_horas + ' h' : s.cada_horas / 24 + ' día(s)'} · próxima ${new Date(s.proxima * 1000).toLocaleString('es-CL', {dateStyle: 'short', timeStyle: 'short'})}`]] : []), ['Duración', s.permanente ? 'permanente' : 'efímero: se archiva al decidir su entrega']]
         .map(([k, v]) => h('p', {}, h('b', {text: `${k}: `}), String(v))));
     det.open = abiertos.has(s.id);
     det.addEventListener('toggle', () => det.open ? abiertos.add(s.id) : abiertos.delete(s.id));
-    return h('li', {class: 'ag-sis', 'data-fase': s.fase, 'data-id': s.id},
-      h('div', {class: 'ag-cab'}, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
-        h('button', {class: 'ag-nom', type: 'button', text: s.nombre, title: 'Ver en el universo', onclick: () => elegir(s.id)}),
-        h('span', {class: 'ag-fase', text: FASES[s.fase] ?? s.fase})),
+    // v29: minimizada por defecto (solo la cabecera); abierta si espera algo de ti. Lo que eliges se recuerda.
+    const abierta = desplegadas.get(s.id) ?? desplegadas.get('*') ?? ['espera', 'propuesto'].includes(s.fase);
+    const plegar = h('button', {class: 'ag-plegar', type: 'button', 'aria-expanded': String(abierta), 'aria-label': `${abierta ? 'Minimizar' : 'Ver el detalle de'} ${s.nombre}`,
+      title: abierta ? 'Minimizar' : 'Ver detalle', text: abierta ? '▾' : '▸', onclick: () => { desplegadas.set(s.id, !abierta); guardarDesplegadas(); pintar(); }});
+    const cab = h('div', {class: 'ag-cab'}, plegar, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
+      h('button', {class: 'ag-nom', type: 'button', text: s.nombre, title: 'Ver en el universo', onclick: () => elegir(s.id)}),
+      h('span', {class: 'ag-fase', text: FASES[s.fase] ?? s.fase}));
+    if (!abierta) return h('li', {class: 'ag-sis ag-min', 'data-fase': s.fase, 'data-id': s.id}, cab);
+    const li = h('li', {class: 'ag-sis', 'data-fase': s.fase, 'data-id': s.id, title: 'Arrástralo sobre un grupo para moverlo'},
+      cab,
       h('p', {class: 'ag-obj', text: s.contrato.objetivo}),
+      h('label', {class: 'ag-campo'}, 'Grupo ', selectorGrupo(s)),
       ...(s.motivo ? [h('p', {class: 'ag-motivo', text: s.motivo})] : []),
       ...(s.worktree ? [h('p', {class: 'ag-motivo', text: 'Trabaja en una copia aparte: tu carpeta no cambia hasta que apruebes.'})] : []),
       h('p', {class: 'ag-equipo', text: `Director ${s.modelo}${s.equipo.length ? ' · ' + s.equipo.map(e => `${e.nombre} (${e.modelo}${e.escribe ? ', escribe' : ''})`).join(' · ') : ' · sin equipo todavía'}`}),
@@ -274,6 +377,35 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       ...(['pausado', 'interrumpido', 'apagado', 'error'].includes(s.fase) && !topado(s) ? [nota(s)] : []),
       ...(CHEQUEO.includes(s.fase) ? [chequeo(s)] : []),
       h('div', {class: 'ag-botones'}, ...botones(s)));
+    arrastrable(li, s);
+    return li;
+  }
+
+  /* Arrastrar una tarjeta a un grupo (o fuera de todos). Con eventos de puntero: el arrastre nativo de archivos de la ventana
+     anula el drag & drop de HTML5. */
+  function arrastrable(li, s) {
+    li.addEventListener('pointerdown', ev => {
+      if (ev.button !== 0 || ev.target.closest('button,input,select,textarea,a,label,summary')) return;
+      const x0 = ev.clientX, y0 = ev.clientY; let activo = false, destino = null;
+      const marcar = d => { caja.querySelectorAll('.ag-soltar').forEach(x => x.classList.remove('ag-soltar')); d?.classList.add('ag-soltar'); };
+      const mover = e => {
+        if (!activo && Math.hypot(e.clientX - x0, e.clientY - y0) < 6) return;
+        if (!activo) getSelection()?.removeAllRanges();
+        activo = true; li.classList.add('arr'); e.preventDefault();
+        destino = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-grupo]') ?? null;
+        marcar(destino);
+      };
+      const fin = e => {
+        removeEventListener('pointermove', mover); removeEventListener('pointerup', fin); removeEventListener('pointercancel', fin);
+        li.classList.remove('arr'); marcar(null);
+        if (e.type !== 'pointerup' || !activo || !destino) return;
+        const g = destino.dataset.grupo;
+        if ((grupos.de[s.id] ?? '') === g) return;
+        if (g) grupos.de[s.id] = g; else delete grupos.de[s.id];
+        guardarGrupos();
+      };
+      addEventListener('pointermove', mover); addEventListener('pointerup', fin); addEventListener('pointercancel', fin);
+    });
   }
 
   function pintar() {
@@ -283,20 +415,37 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       h('div', {class: 'ag-botones'}, ...(corriendo ? [boton('Apagar todos', async () => {
         try { await pedir('POST', '/api/sistemas/apagar'); } catch (e) { avisar(e.message); }
         cargar();
-      })] : []), boton('Importar…', importar), boton('Nuevo', () => nuevo())));
+      })] : []), boton('Grupo…', () => editarGrupo()), boton('Importar…', importar), boton('Nuevo', () => nuevo())));
     const archivo = h('details', {class: 'ag-archivo'}, h('summary', {text: `Archivados (${archivados.length})`}), h('ul', {class: 'ag-lista'}, ...archivados.map(tarjeta)));
     archivo.open = abiertos.has('archivo');
     archivo.addEventListener('toggle', () => archivo.open ? abiertos.add('archivo') : abiertos.delete('archivo'));
-    // El principal también está en el universo: son las órbitas de siempre.
-    const principal = h('ul', {class: 'ag-lista'}, h('li', {class: 'ag-sis'}, h('div', {class: 'ag-cab'}, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
-      h('button', {class: 'ag-nom', type: 'button', text: 'Director principal', title: 'Volver al principal (Esc)', onclick: () => elegir('principal')}), h('span', {class: 'ag-fase', text: 'volver'}))));
+    // Arriba, los sistemas directores: uno por chat (pestaña). Clic: ir a esa pestaña y a su sistema.
+    const directores = h('ul', {class: 'ag-lista'}, ...chats().map(c => h('li', {class: 'ag-sis' + (c.activa ? ' ag-activa' : ''), 'data-fase': c.ocupada ? 'corriendo' : 'listo'},
+      h('div', {class: 'ag-cab'}, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
+        h('button', {class: 'ag-nom', type: 'button', text: c.nombre, title: c.activa ? 'Pestaña visible: centrar su sistema' : 'Ir a esta pestaña', onclick: () => c.activa ? elegir('principal') : irAChat(c.id)}),
+        h('span', {class: 'ag-fase', text: c.ocupada ? 'trabajando' : c.activa ? 'visible' : 'en reposo'})))));
+    // Abajo, los sistemas agénticos: primero los grupos (con su color) y luego los sueltos.
+    const tarjetas = lista => h('ul', {class: 'ag-lista'}, ...[...lista].reverse().map(tarjeta));
+    const bloques = grupos.lista.map(g => {
+      const miembros = vivos.filter(s => grupos.de[s.id] === g.id);
+      const pt = h('span', {class: 'ag-grupo-pt', 'aria-hidden': 'true'}); pt.style.background = g.color;
+      const sec = h('section', {class: 'ag-grupo', 'aria-label': `Grupo ${g.nombre}`, 'data-grupo': g.id},
+        h('div', {class: 'ag-grupo-cab'}, pt, h('b', {text: g.nombre}), h('span', {class: 'ag-fase', text: `${miembros.length} sistema(s)`}),
+          h('div', {class: 'ag-botones'}, boton('Editar', () => editarGrupo(g)), boton('Quitar', () => quitarGrupo(g)))),
+        miembros.length ? tarjetas(miembros) : h('p', {class: 'ag-vacio', text: 'Sin sistemas: arrastra aquí la tarjeta de un sistema.'}));
+      sec.style.borderColor = g.color;
+      return sec;
+    });
+    const sueltos = vivos.filter(s => !grupoDe(s));
     const marca = h('input', {type: 'checkbox'}); marca.checked = verArchivados;
     marca.addEventListener('change', () => { verArchivados = marca.checked; try { localStorage.setItem('lince.ver-archivados', verArchivados ? '1' : '0'); } catch { /* idem */ } alVerArchivados?.(); });
     // Repintar no puede quitarte el cursor mientras escribes una nota.
     const escribiendo = document.activeElement?.dataset?.nota, cursor = document.activeElement?.selectionStart;
-    caja.replaceChildren(cab, principal,
-      ...(vivos.length ? [h('ul', {class: 'ag-lista'}, ...[...vivos].reverse().map(tarjeta))]
-        : [h('p', {class: 'ag-vacio', text: 'Aún no hay sistemas. Pídele al Director «crea un agente director que se encargue de…» o pulsa «Nuevo».'})]),
+    caja.replaceChildren(h('h3', {class: 'ag-titulo', text: 'Directores (uno por chat)'}), directores,
+      h('h3', {class: 'ag-titulo', text: 'Sistemas agénticos'}), cab, ...bloques,
+      ...(sueltos.length ? [h('div', {class: 'ag-sueltos', 'data-grupo': ''}, tarjetas(sueltos))]
+        : vivos.length ? (grupos.lista.length ? [h('p', {class: 'ag-vacio ag-sueltos', 'data-grupo': '', text: 'Suelta aquí para sacar un sistema de su grupo.'})] : [])
+          : [h('p', {class: 'ag-vacio', text: 'Aún no hay sistemas. Pídele al Director «crea un agente director que se encargue de…» o pulsa «Nuevo».'})]),
       ...(archivados.length ? [archivo, h('label', {class: 'ag-ver'}, marca, ' Ver archivados en el mapa')] : []));
     const otra = escribiendo && caja.querySelector(`[data-nota="${CSS.escape(escribiendo)}"]`);
     if (otra) { otra.focus(); otra.setSelectionRange(cursor, cursor); }
@@ -304,12 +453,14 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
 
   function entrega(s) {
     const e = s.entrega ?? {resumen: '', archivos: [], evidencia: ''};
+    // Un informe (sin archivos cambiados) se lee en el disco de oro; los que cambian código, aquí, con revertir a mano.
+    if (!e.archivos.length) { disco(s.id); return; }
     abrirModal(`Entrega de «${s.nombre}»`, (m, cerrar) => {
       const diffs = h('div', {class: 'ag-diffs'}, h('p', {class: 'cfg-nota', text: 'Calculando el diff…'}));
       const decidir = (nombre, cuerpo) => () => { cerrar(); accion(s.id, nombre, cuerpo); };
       m.append(h('div', {class: 'cuerpo'},
         ...(e.evidencia ? [] : [h('p', {class: 'ag-aviso', role: 'alert', text: '⚠ Sin tests: Lince no pudo correr ninguno. Compruébalo antes de aprobar.'})]),
-        h('p', {class: 'ag-resumen', text: e.resumen || 'El director no dejó resumen.'}),
+        md(e.resumen || 'El director no dejó resumen.'),
         h('h4', {text: `Archivos cambiados (${e.archivos.length}), según Lince`}),
         e.archivos.length ? diffs : h('p', {class: 'cfg-nota', text: 'Ninguno.'}),
         ...(e.evidencia ? [h('h4', {text: 'Tests'}), h('pre', {class: 'ag-pre', text: e.evidencia})] : [])),
@@ -387,6 +538,15 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         if (editar && sub.id) { n.disabled = true; w.disabled = true; }
         equipo.append(fila);
       };
+      // MCP registrados en Lince: los marcados los reciben todos sus subagentes.
+      const conMcp = !base?.importado && (datos.mcp ?? []).length;
+      const mcps = conMcp ? datos.mcp.map(x => { const c = h('input', {type: 'checkbox', value: x}); c.checked = !!base?.mcp?.includes(x); return c; }) : [];
+      const mcpElegidos = () => mcps.filter(c => c.checked).map(c => c.value);
+      // Relanzarlo solo: horas entre lanzamientos (0 = nunca). Solo cuando terminó; nunca si espera por ti.
+      const cada = h('select', {}, ...[[0, 'Nunca'], [24, 'Cada día'], [72, 'Cada 3 días'], [168, 'Cada semana'], [336, 'Cada 2 semanas'], [720, 'Cada mes (30 días)']]
+        .map(([v, t]) => h('option', {value: String(v), text: t})));
+      if (base?.cada_horas && ![...cada.options].some(o => o.value === String(base.cada_horas))) cada.append(h('option', {value: String(base.cada_horas), text: `Cada ${base.cada_horas} h`}));
+      cada.value = String(base?.cada_horas ?? 0);
       if (base) {
         nombre.value = editar ? base.nombre : `${base.nombre} 2`.slice(0, 40); nombre.disabled = editar; carpeta.disabled = editar; objetivo.value = base.contrato.objetivo; carpeta.value = base.contrato.carpeta;
         fuera.value = base.contrato.fuera_de_alcance; exito.value = base.contrato.criterio_exito; rol.value = base.rol; modelo.value = base.modelo;
@@ -408,6 +568,9 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         for (const [k, campo_, antes] of [['rol', rol, base.rol], ['objetivo', objetivo, base.contrato.objetivo], ['fuera_de_alcance', fuera, base.contrato.fuera_de_alcance], ['criterio_exito', exito, base.contrato.criterio_exito]]) {
           if (campo_.value !== antes) e[k] = campo_.value;
         }
+        if (permanente.checked !== !!base.permanente) e.permanente = permanente.checked;
+        if (Number(cada.value) !== (base.cada_horas ?? 0)) e.cada_horas = Number(cada.value);
+        if (conMcp && mcpElegidos().join() !== (base.mcp ?? []).join()) e.usar_mcp = mcpElegidos();
         return e;
       };
       const crear = async () => {
@@ -419,7 +582,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
           }
           const r = await pedir('POST', '/api/sistemas', {sesion: sesionActiva(), propuesta: {nombre: nombre.value, objetivo: objetivo.value, carpeta: carpeta.value, fuera_de_alcance: fuera.value,
             criterio_exito: exito.value, rol: rol.value, modelo: modelo.value || null, escribe: escribe.checked, permanente: permanente.checked,
-            equipo: filas().map(f => f.valor()), ...(base?.presupuesto ? {presupuesto: base.presupuesto} : {})}});
+            equipo: filas().map(f => f.valor()), mcp: mcpElegidos(), cada_horas: Number(cada.value), ...(base?.presupuesto ? {presupuesto: base.presupuesto} : {})}});
           for (const a of r.avisos ?? []) avisar(a);
           cerrar(); cargar();
         } catch (e) { aviso.textContent = e.message; }
@@ -428,11 +591,103 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         campo('Nombre', nombre, 'ag-f-nombre'), campo('Objetivo', objetivo, 'ag-f-objetivo'), campo('Reglas del director (opcional)', rol, 'ag-f-rol'),
         campo('Carpeta del encargo (relativa)', carpeta, 'ag-f-carpeta'), campo('Fuera de alcance (opcional)', fuera, 'ag-f-fuera'), campo('Criterio de éxito (opcional)', exito, 'ag-f-exito'),
         campo('Modelo del director', modelo, 'ag-f-modelo'), marca('Puede cambiar archivos (solo en su carpeta)', escribe), marca('Permanente (no se archiva solo)', permanente),
+        ...(base?.importado ? [] : [campo('Informe automático (otra ronda cuando decidiste la anterior)', cada, 'ag-f-cada')]),
+        ...(conMcp ? [h('div', {class: 'cfg-campo'}, h('label', {text: 'Herramientas MCP para sus subagentes'}), ...mcps.map(c => marca(c.value, c)))] : []),
         h('div', {class: 'cfg-campo'}, h('label', {text: 'Subagentes (opcional: sin ninguno, los arma el director)'}), equipo, h('button', {class: 'btn peq', type: 'button', text: 'Añadir subagente', onclick: () => otro()})),
         aviso),
       h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: cerrar}), h('button', {class: 'btn pri', type: 'button', text: editar ? 'Guardar cambios' : 'Proponer', onclick: crear})));
     });
   }
 
-  return {cargar, cambio, sistemas: () => datos.sistemas, alCambiar: fn => { oyente = fn; }, verArchivados: () => verArchivados};
+  /** El disco de oro: la entrega que trajo la Voyager, en markdown, delante del disco. Pendiente: Rechazar (otra ronda),
+      Aprobar (al historial) o Archivar (a la carpeta elegida). `hist`: una entrega ya guardada, solo para leer. */
+  async function disco(id, hist = null) {
+    if (!hist && !datos.sistemas.length) await cargar();
+    const s = hist ? null : datos.sistemas.find(x => x.id === id);
+    if (!hist && !s) return;
+    const e = s?.entrega ?? {resumen: '', archivos: [], evidencia: ''}, pendiente = s?.fase === 'espera';
+    const titulo = hist ? `Entrega de «${hist.sistema}» · ${hist.cab.fecha ?? ''} · ${hist.cab.decision ?? ''}` : `Entrega de «${s.nombre}»`;
+    abrirModal(titulo, (m, cerrar) => {
+      m.classList.add('disco-modal');
+      const hoja = h('article', {class: 'disco-hoja'});
+      if (!hist && !e.evidencia && e.archivos.length) hoja.append(h('p', {class: 'ag-aviso', role: 'alert', text: '⚠ Sin tests: Lince no pudo correr ninguno. Compruébalo antes de aprobar.'}));
+      hoja.append(md(hist ? hist.cuerpo : e.resumen || 'El director no dejó resumen.'));
+      if (!hist && e.archivos.length) {
+        const diffs = h('div', {class: 'ag-diffs'}, h('p', {class: 'cfg-nota', text: 'Calculando el diff…'}));
+        hoja.append(h('h4', {text: `Archivos cambiados (${e.archivos.length})`}), diffs);
+        pedir('GET', `/api/sistemas/${s.id}/diff`).then(({archivos}) => diffs.replaceChildren(...(archivos.length ? archivos.map(a =>
+          h('details', {}, h('summary', {text: `${a.estado} ${a.ruta}  +${a.mas} −${a.menos}`}), h('pre', {class: 'ag-pre', text: a.diff || '(binario o sin diferencias)'})))
+          : [h('pre', {class: 'ag-pre', text: e.archivos.join('\n')})]))).catch(x => diffs.replaceChildren(h('p', {class: 'cfg-nota', text: x.message})));
+      }
+      if (!hist && e.evidencia) hoja.append(h('h4', {text: 'Tests'}), h('pre', {class: 'ag-pre', text: e.evidencia}));
+      m.append(h('div', {class: 'disco-escena'}, h('div', {class: 'disco-giro'}, discoDeOro()), hoja));
+      if (!pendiente) { m.append(h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cerrar', onclick: cerrar}))); return; }
+      const nota = h('textarea', {rows: '2', id: 'disco-nota', placeholder: 'Si la rechazas: qué debe cambiar en la nueva ronda (opcional)'});
+      const carpeta = h('input', {type: 'text', id: 'disco-carpeta', spellcheck: 'false', placeholder: 'vacía = carpeta «Entregas» de tu carpeta por defecto'});
+      carpeta.value = localStorage.getItem(CLAVE_CARPETA_ENTREGAS) ?? '';
+      const hecho = async (nombre, cuerpo) => { if (await accion(s.id, nombre, cuerpo)) cerrar(); };
+      const archivar = h('button', {class: 'btn', type: 'button', text: 'Archivar', onclick: () => {
+        localStorage.setItem(CLAVE_CARPETA_ENTREGAS, carpeta.value.trim()); hecho('archivar-entrega', {carpeta: carpeta.value.trim()});
+      }});
+      if (s.worktree) { archivar.disabled = true; archivar.title = 'Esta entrega cambia archivos: apruébala o recházala'; }
+      m.append(h('div', {class: 'cuerpo ag-form disco-opciones'},
+        h('div', {class: 'cfg-campo'}, h('label', {for: 'disco-nota', text: 'Nota para la nueva ronda'}), nota),
+        h('div', {class: 'cfg-campo'}, h('label', {for: 'disco-carpeta', text: 'Archivar en'}), carpeta)),
+      h('footer', {},
+        h('button', {class: 'btn', type: 'button', text: 'Rechazar', title: 'Se rechaza y el sistema hace otra ronda', onclick: () => hecho('otra-ronda', {nota: nota.value})}),
+        archivar,
+        h('button', {class: 'btn pri', type: 'button', text: 'Aprobar', title: 'Se aprueba y queda en su historial de entregas', onclick: () => hecho('aprobar')})));
+    });
+  }
+
+  /** Ficha de un orbe de un sistema hijo (su director, o el subagente `subId`): quién es, qué hace y su modelo, que se puede cambiar. */
+  async function fichaOrbe(sisId, subId = null) {
+    if (!datos.modelos.length) await cargar();
+    const s = datos.sistemas.find(x => x.id === sisId); if (!s) return;
+    const sub = subId ? s.equipo.find(x => x.id === subId) : null;
+    if (subId && !sub) return;
+    const quien = sub ?? s;
+    abrirModal(sub ? `${sub.nombre} · subagente de «${s.nombre}»` : `Director de «${s.nombre}»`, (m, cerrar) => {
+      const nombreModelo = id => datos.modelos.find(x => x.id === id)?.nombre ?? id ?? '—';
+      const lista = sub ? datos.modelos : datos.modelos.filter(x => x.puede_dirigir);
+      const modelo = h('select', {id: 'ag-o-modelo'}, ...lista.map(x => h('option', {value: x.id, text: x.nombre})));
+      if (!lista.some(x => x.id === quien.modelo)) modelo.append(h('option', {value: quien.modelo ?? '', text: nombreModelo(quien.modelo)}));
+      modelo.value = quien.modelo ?? '';
+      const aviso = h('p', {class: 'cfg-nota', role: 'status'});
+      const dato = (k, v) => v ? [h('dt', {text: k}), h('dd', {text: v})] : [];
+      const c = s.contrato ?? {};
+      const guardar = h('button', {class: 'btn pri', type: 'button', text: 'Cambiar modelo', disabled: ''});
+      // Historial de entregas (aprobadas y archivadas), de la más nueva a la más vieja: clic → el disco, solo para leer.
+      const historial = h('div', {class: 'ag-historial'}, h('p', {class: 'cfg-nota', text: 'Leyendo…'}));
+      if (!sub) pedir('GET', `/api/sistemas/${s.id}/entregas`).then(({entregas}) => historial.replaceChildren(...(entregas.length ? entregas.map(x => {
+        const r = leerHistorial(x.texto);
+        return h('button', {class: 'btn peq ag-hist', type: 'button', text: `${r.cab.fecha ?? x.archivo} · ${r.cab.decision ?? ''}`,
+          onclick: () => { cerrar(); disco(null, {sistema: s.nombre, ...r}); }});
+      }) : [h('p', {class: 'cfg-nota', text: 'Todavía ninguna: al aprobar o archivar una entrega, queda aquí.'})]))).catch(x => historial.replaceChildren(h('p', {class: 'cfg-nota', text: x.message})));
+      modelo.addEventListener('change', () => { guardar.disabled = modelo.value === quien.modelo; });
+      guardar.addEventListener('click', async () => {
+        try {
+          await pedir('PUT', `/api/sistemas/${s.id}`, {agregar: [], quitar: [], modelos: {[sub ? sub.id : 'director']: modelo.value}});
+          avisar(`${sub ? sub.nombre : 'Director'} de «${s.nombre}» ahora usa ${nombreModelo(modelo.value)}.`);
+          cerrar(); cargar();
+        } catch (e) { aviso.textContent = e.message; }
+      });
+      m.append(h('div', {class: 'cuerpo ag-form ag-ficha-orbe'},
+        h('dl', {class: 'ag-datos'},
+          ...dato('Sistema', s.nombre), ...dato('Estado', FASES[s.fase] ?? s.fase), ...dato('Modelo actual', nombreModelo(quien.modelo)),
+          ...dato('Puede cambiar archivos', quien.escribe ? 'sí' : 'no'), ...dato('Rol', quien.rol),
+          ...(sub ? [] : [...dato('Objetivo', c.objetivo), ...dato('Carpeta', c.carpeta), ...dato('Fuera de alcance', c.fuera_de_alcance), ...dato('Criterio de éxito', c.criterio_exito),
+            ...dato('Equipo', s.equipo.length ? s.equipo.map(e => `${e.nombre} (${nombreModelo(e.modelo)})`).join(' · ') : 'sin equipo todavía')])),
+        h('div', {class: 'cfg-campo'}, h('label', {for: 'ag-o-modelo', text: sub ? 'Modelo del subagente' : 'Modelo del director'}), modelo),
+        ...(sub ? [] : [h('h4', {text: 'Entregas guardadas'}), historial]), aviso),
+      h('footer', {},
+        ...(s.fase === 'espera' ? [h('button', {class: 'btn', type: 'button', text: 'Revisar entrega', onclick: () => { cerrar(); disco(s.id); }})] : []),
+        h('button', {class: 'btn', type: 'button', text: 'Ir al sistema', onclick: () => { cerrar(); elegir(s.id); }}),
+        h('button', {class: 'btn', type: 'button', text: 'Editar sistema…', onclick: () => { cerrar(); nuevo(s, true); }}),
+        guardar));
+    });
+  }
+
+  return {cargar, cambio, fichaOrbe, disco, pintar: () => datos.sistemas.length || caja.childElementCount ? pintar() : null, sistemas: () => datos.sistemas,
+    alCambiar: fn => { oyente = fn; }, verArchivados: () => verArchivados, grupos: () => grupos ?? {lista: [], de: {}}};
 }

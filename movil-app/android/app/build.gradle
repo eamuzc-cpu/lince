@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "cl.lince.movil"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 5
-        versionName "1.4"
+        versionCode 6
+        versionName "1.5"
         // Nombre MagicDNS del PC para App Links (autoVerify): `-PdnsPc=pc.tu-red.ts.net` (lo pasa construir-apk.ps1).
         manifestPlaceholders = [dnsPc: (project.findProperty('dnsPc') ?: 'pc-sin-configurar.ts.net')]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
@@ -24,10 +24,29 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // Firma de release OPCIONAL: si existe ~/.lince-movil/keystore.properties (storeFile, storePassword, keyAlias,
+    // keyPassword) se firma con esa clave; si no existe, el build sigue como antes (sin signingConfig).
+    def keystoreProps = new File(System.getProperty('user.home') + '/.lince-movil/keystore.properties')
+    signingConfigs {
+        if (keystoreProps.exists()) {
+            release {
+                def props = new Properties()
+                keystoreProps.withInputStream { props.load(it) }
+                def almacen = props.getProperty('storeFile')
+                def rutaAlmacen = new File(almacen)
+                if (!rutaAlmacen.isAbsolute()) { rutaAlmacen = new File(keystoreProps.getParentFile(), almacen) }
+                storeFile file(rutaAlmacen.getPath())
+                storePassword props.getProperty('storePassword')
+                keyAlias props.getProperty('keyAlias')
+                keyPassword props.getProperty('keyPassword')
+            }
+        }
+    }
     buildTypes {
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (keystoreProps.exists()) { signingConfig signingConfigs.release }
         }
     }
 }

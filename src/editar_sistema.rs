@@ -39,6 +39,14 @@ pub struct Edicion {
     pub presupuesto: Option<PresupuestoPedido>,
     /// `pausar`, `reanudar` o `apagar`. No se aplica aquí: solo se valida.
     pub accion: Option<String>,
+    /// No se archiva al cerrar su misión: queda para volver a lanzarlo.
+    pub permanente: Option<bool>,
+    /// Relanzarlo solo cada tantas horas (0: nunca). Programarlo lo deja permanente.
+    pub cada_horas: Option<u32>,
+    /// MCP de `mcp/` para todos sus subagentes (sistemas no importados). Lo valida y aplica `sistemas_run::editar`.
+    pub usar_mcp: Option<Vec<String>>,
+    /// Aprobar solo sus rondas programadas que no tocan archivos.
+    pub auto_aprobar: Option<bool>,
 }
 
 /// Un subagente nuevo tal como lo pide la edición.
@@ -63,6 +71,11 @@ fn nombre_de(m: &ModeloCfg) -> String {
     } else {
         m.nombre.clone()
     }
+}
+
+/// «7 días», «12 h».
+pub fn cada_texto(h: u32) -> String {
+    if h.is_multiple_of(24) { format!("{} día(s)", h / 24) } else { format!("{h} h") }
 }
 
 fn lista_o_ninguna(v: &[String]) -> String {
@@ -179,6 +192,26 @@ pub fn aplicar(cfg: &Config, s: &mut Sistema, e: &Edicion) -> Result<Vec<String>
             return Err(format!("acción «{a}» no válida: solo pausar, reanudar o apagar"));
         }
         cambios.push(format!("acción «{a}» validada (la aplica el panel)"));
+    }
+
+    if let Some(p) = e.permanente.filter(|p| *p != n.permanente) {
+        n.permanente = p;
+        cambios.push(if p { "permanente: no se archiva al terminar".into() } else { "deja de ser permanente".into() });
+    }
+    if let Some(a) = e.auto_aprobar.filter(|a| *a != n.auto_aprobar) {
+        n.auto_aprobar = a;
+        cambios.push(if a { "sus rondas programadas sin archivos se aprueban solas".into() } else { "sus entregas vuelven a esperar tu aprobación".into() });
+    }
+    if let Some(h) = e.cada_horas.map(|h| h.min(crate::sistemas::MAX_CADA_HORAS)).filter(|h| *h != n.cada_horas) {
+        n.cada_horas = h;
+        if h == 0 {
+            n.proxima = 0;
+            cambios.push("ya no se lanza solo".into());
+        } else {
+            n.proxima = crate::memoria::unix_secs() + u64::from(h) * 3600;
+            n.permanente = true; // uno programado no puede archivarse y morir
+            cambios.push(format!("se lanza solo cada {}", cada_texto(h)));
+        }
     }
 
     // Textos.

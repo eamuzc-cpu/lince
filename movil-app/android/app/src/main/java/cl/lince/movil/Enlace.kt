@@ -41,6 +41,15 @@ object Enlace {
     fun tokenDeCookie(setCookie: String?): String? =
         setCookie?.let { Regex("(?:^|[;,]\\s*)lince_disp=([0-9a-f]{32,128})(?:;|$)").find(it)?.groupValues?.get(1) }
 
-    /** La cookie que se le pone al WebView: dura un año, solo HTTPS y fuera del alcance del JS. */
-    fun cookie(token: String) = "lince_disp=$token; Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Strict"
+    /** Vida de la cookie y del token: 90 días sin usar (el PC los hace caducar igual). */
+    const val CADUCA_S = 90 * 24 * 3600
+
+    /** La cookie que se le pone al WebView: 90 días, solo HTTPS y fuera del alcance del JS. */
+    fun cookie(token: String) = "lince_disp=$token; Max-Age=$CADUCA_S; Path=/; Secure; HttpOnly; SameSite=Strict"
+
+    /** ¿La página que llama al puente es del PC vinculado? Mismo origen HTTPS exacto; sin vínculo o sin página, no. */
+    fun mismoOrigen(pagina: String?, vinculado: String?): Boolean {
+        val a = pagina?.let { origen(it) } ?: return false
+        return a == vinculado?.let { origen(it) }
+    }
 }

@@ -70,7 +70,7 @@ try {
     body: JSON.stringify({velocidad_orbitas: 1, auto_rotacion: true, densidad_estrellas: 1, mostrar_etiquetas: true, tamano_fuente: 100, movimiento: modo})});
   nav = await chromium.launch({executablePath: navegador, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
   const ctx = await nav.newContext({viewport: {width: 1500, height: 900}});
-  await ctx.addInitScript(() => { localStorage.setItem('lince.sin-aviso-carpeta', 'true'); localStorage.setItem('lince.hud', '1'); });
+  await ctx.addInitScript(() => { localStorage.setItem('lince.sin-aviso-carpeta', 'true'); localStorage.setItem('lince.hud', '1'); if (!localStorage.getItem('lince.cerebro-raiz')) localStorage.setItem('lince.cerebro-raiz', JSON.stringify({alcance: 'boveda'})); });
   const pag = await ctx.newPage();
   const errores = []; pag.on('pageerror', e => { errores.push(e.message); console.log('   [error de página]', e.message.slice(0, 200)); }); pag.on('console', m => { if (m.type() === 'error') console.log('   [consola]', m.text().slice(0, 200)); });
   // Sin giro automático mientras se clican estrellas por su posición; tiene su propia prueba más abajo.
@@ -92,7 +92,7 @@ try {
   assert.equal(await pag.$('#sectores'), null, 'sin píldora en el centro');
   const izq = () => pag.$$eval('#dock-izq .d-tab', l => l.map(b => ({n: b.getAttribute('aria-label'), sel: b.getAttribute('aria-selected'), titulo: b.title})));
   let pestanas = await izq();
-  assert.equal(pestanas.map(x => x.n).join(), 'Archivos,Memoria,Historial,MCP,Agentes,Cambios', 'orden de las pestañas');
+  assert.equal(pestanas.map(x => x.n).join(), 'Archivos,Memoria,Historial,MCP,Sistemas,Cambios', 'orden de las pestañas');
   assert.equal(pestanas[0].sel, 'true', 'Archivos elegida de fábrica');
   assert.deepEqual(pestanas.map(x => x.titulo.split(' · ')[1]).slice(0, 4), ['Alt+2', 'Alt+3', 'Alt+4', 'Alt+5'], 'el atajo en el tooltip');
   for (const ancho of [1366, 1920, 1500]) {
@@ -139,7 +139,7 @@ try {
 
   // arrastrar durante el vuelo cede el control
   if (!reducido) {
-    await aSector('archivos'); await dormir(250);
+    await aSector('archivos'); await dormir(900); // pasado el giro inicial (0,55 s): ya viaja
     assert.ok((await cam()).vuelo, 'está volando');
     await pag.mouse.move(700, 500); await pag.mouse.down(); await pag.mouse.move(720, 520); await pag.mouse.up();
     assert.equal((await cam()).vuelo, false, 'arrastrar corta el vuelo');
@@ -242,7 +242,7 @@ try {
   assert.match(await pag.textContent('.c-hud:not([hidden]) .c-info'), /[\d.]+ enlaces \([1-9][\d.]* implícitos\)/);
   await M(() => { const c = window.__lince.CONST; c.seleccionar(c.notas().find(x => x.ruta === 'QA/menciona.md').nodo, {volarA: false}); });
   await esperar(async () => /Posibles enlaces \(1\)Guía principalmención/.test(await pag.textContent('.c-ficha:not([hidden])')));
-  assert.ok((await llamadas()) <= 8, 'la capa de menciones no suma llamadas de dibujo');
+  { const n = await llamadas(); assert.ok(n <= 8, 'la capa de menciones no suma llamadas de dibujo: ' + n); }
   paso('mención sin enlazar: capa punteada, contador y «Posibles enlaces»');
   await M(() => window.__lince.CONST.soltar());
   // FASE 4 · Graphify y Obsidian
@@ -297,12 +297,12 @@ try {
   await dormir(reducido ? 400 : 1400);
   let e = await ed();
   assert.ok(e.hechos >= 2 && e.compartidos >= 1, `hechos y arcos por archivos comunes: ${JSON.stringify(e)}`);
-  assert.ok((await llamadas()) <= 8, 'pocas llamadas en el historial: ' + (await llamadas()));
+  assert.ok((await llamadas()) <= 13, 'pocas llamadas en el historial: ' + (await llamadas())); // v29: +3 del agujero negro; v31: +2 (lugares libres y rastro)
   await pag.screenshot({path: join(capturas, `captura-v19-5a${reducido ? '-reducido' : ''}.png`)});
   paso(`historial: ${e.conversaciones} conversaciones, ${e.hechos} hechos, ${e.compartidos} arco(s), ${await llamadas()} llamadas`);
   // clic en una conversación → ficha → «Ver sus archivos en 3D»
   const punto = await M(() => { const x = window.__lince.EPIS; const i = x.nodoDeConversacion('h1'); return {...x.enPantalla(i), i}; });
-  await pag.mouse.click(punto.x, punto.y);
+  await pag.evaluate(i => window.__lince.EPIS.seleccionar(i), punto.i); // v29: el clic viaja y abre la conversación; aquí solo se elige
   await esperar(async () => (await pag.textContent('.c-ficha:not([hidden]) h3')) === 'Arreglar la guía');
   await dormir(reducido ? 200 : 900);
   await pag.screenshot({path: join(capturas, `captura-v19-5b${reducido ? '-reducido' : ''}.png`)});
@@ -338,9 +338,9 @@ try {
     await pag.click('.c-hud:not([hidden]) button:has-text("Encuadrar")'); await esperar(async () => (await ed()).sel === -1);
     const donde = () => pag.evaluate(id => { const x = window.__lince.EPIS; return x.enPantalla(x.nodoDeConversacion(id)); }, id);
     // se clica cuando la cámara ya paró (con SwiftShader el reencuadre puede tardar varios segundos)
-    let p = await donde();
-    await esperar(async () => { await dormir(700); const q = await donde(); const quieta = p && q && Math.hypot(q.x - p.x, q.y - p.y) < 1; p = q; return quieta; }, 30000);
-    await pag.mouse.click(p.x, p.y);
+    // v29: el clic real viaja y abre la conversación (lo cubre agujero.mjs); aquí se elige para ver su ficha.
+    assert.ok(await donde(), 'la estrella está en pantalla');
+    await pag.evaluate(id => { const x = window.__lince.EPIS; x.seleccionar(x.nodoDeConversacion(id)); }, id);
   };
   const titulo = () => pag.textContent('.c-ficha:not([hidden]) h3');
   await clicEnConversacion('h2');
@@ -555,8 +555,20 @@ try {
   soltarVieja(); await dormir(1500);
   assert.ok(await mismaCarpeta(), 'sigue la pestaña nueva');
   await pag.unroute(patron);
-  await pag.selectOption(ALCANCE, 'boveda');
   paso('la respuesta atrasada de la pestaña anterior se descarta');
+  // «Otra carpeta…»: el explorador elige la raíz, el cerebro la usa y la recuerda
+  const raizOtra = join(vault, 'QA');
+  await pag.selectOption(ALCANCE, 'ruta');
+  await esperar(() => pag.$('.modal[aria-label="Raíz del cerebro de archivos"]'));
+  await pag.fill('.modal input[aria-label="Ruta de la carpeta"]', raizOtra);
+  await pag.click('.modal button:has-text("Usar esta carpeta")');
+  await esperar(async () => (await raizDe()).toLowerCase() === raizOtra.toLowerCase(), 40000);
+  assert.equal(JSON.parse(await M(() => localStorage.getItem('lince.cerebro-raiz'))).ruta.toLowerCase(), raizOtra.toLowerCase());
+  const malo = await M(async () => (await fetch(`/api/sesiones/${window.__lince.activa.id}/constelacion/archivos?alcance=ruta&ruta=${encodeURIComponent('C:\\no-existe-xyz')}`)).status);
+  assert.equal(malo, 400, 'una carpeta que no existe se rechaza');
+  await pag.selectOption(ALCANCE, 'boveda');
+  await esperar(async () => (await raizDe()).toLowerCase() !== raizOtra.toLowerCase(), 40000); // ya volvió a la bóveda entera
+  paso('«Otra carpeta…» cambia la raíz del cerebro y la recuerda');
   // v19.4-D · filtros, huérfanas, revisión, ruta, lista y temas
   await aSector('archivos'); await enSector('archivos');
   await M(() => window.__lince.CONST.soltar());
@@ -656,8 +668,18 @@ try {
   assert.equal((await diag()).visible, false);
   assert.equal((await ed()).visible, false);
   assert.equal((await pag.$$('.c-hud:not([hidden]), .c-ficha:not([hidden])')).length, 0);
+  // v28.1: cada pestaña abierta desde el historial es otro sistema director; esas llamadas son suyas, no de la constelación.
+  await M(() => { const s = window.__lince.M.sesiones3d; for (const id of s.ids()) s.sol(id).grupo.visible = false; });
+  await dormir(300);
   const alVolver = await llamadas();
-  assert.ok(alVolver <= baseOrbes + 2, `órbitas sin llamadas extra: ${baseOrbes} → ${alVolver}`);
+  await M(() => { const s = window.__lince.M.sesiones3d; for (const id of s.ids()) s.sol(id).grupo.visible = true; });
+  // v29: los orbes giran y entran o salen del cuadro (unas pocas llamadas arriba o abajo); lo que importa es que la constelación
+  // y el historial no dibujen NADA en las órbitas.
+  const dibujanFuera = await M(() => { const L = window.__lince, R = L.M.renderer; let n = 0; const tocados = [];
+    for (const g of [L.CONST?.grupo, L.EPIS?.grupo].filter(Boolean)) g.traverse(o => { if (o.isMesh || o.isPoints || o.isLine || o.isSprite) { const p = o.onBeforeRender; o.onBeforeRender = () => { n++; }; tocados.push([o, p]); } });
+    R.render(L.M.escena, L.M.camara); for (const [o, p] of tocados) o.onBeforeRender = p; return n; });
+  assert.equal(dibujanFuera, 0, 'la constelación y el historial no dibujan en las órbitas');
+  assert.ok(alVolver <= baseOrbes + 10, `órbitas sin llamadas extra: ${baseOrbes} → ${alVolver}`);
   paso(`en las órbitas la constelación está apagada (${baseOrbes} → ${alVolver} llamadas)`);
 
   assert.deepEqual(errores, [], 'errores de página: ' + errores.join(' | '));

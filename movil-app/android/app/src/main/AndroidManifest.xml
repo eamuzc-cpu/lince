@@ -91,4 +91,6 @@
     <!-- El servicio en primer plano y su tipo (obligatorios desde Android 14 / targetSdk 34). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Se pide una sola vez y explicado (Ajustes > Avisos): sin esto Android puede retrasar los avisos con la pantalla apagada. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 </manifest>

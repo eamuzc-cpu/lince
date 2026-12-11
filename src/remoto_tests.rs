@@ -71,6 +71,9 @@ fn servidor(puerto: u16, remoto: Arc<Remoto>) -> Router {
         .route("/api/constelacion/notas", any(ok))
         .route("/api/movil/cerebro/{sector}", any(ok))
         .route("/api/movil/nota", any(ok))
+        .route("/api/movil/sistemas", any(ok))
+        .route("/api/movil/sistemas/{id}", any(ok))
+        .route("/api/movil/sistemas/{id}/{accion}", any(ok))
         .route("/api/constelacion/enlazar", any(ok))
         .route("/api/constelacion/obsidian", any(ok))
         .route("/api/sistemas", any(ok))
@@ -184,7 +187,7 @@ async fn el_host_tiene_que_ser_el_de_la_tailnet() {
 
     b.remoto.ajustar(false, false).unwrap();
     let r = pedir(Method::GET, &b.url("/api/sesiones"), &tailnet).await;
-    assert_eq!(r.status().as_u16(), 403, "con el acceso móvil apagado no hay Host válido");
+    assert_eq!(r.status().as_u16(), 503, "con el acceso móvil apagado: 503 (la app reintenta; 401 es lo que significa «revocado»)");
 }
 
 #[tokio::test]
@@ -269,7 +272,7 @@ fn leer_notas_viene_encendido_tambien_con_un_archivo_antiguo() {
 /// app del teléfono esté permitida, o en el teléfono real daría 403.
 #[test]
 fn todo_lo_que_pide_la_app_movil_esta_permitido() {
-    let fuentes = [include_str!("../ui/movil/movil.js"), include_str!("../ui/movil/escena.js"), include_str!("../ui/movil/ajustes.js"), include_str!("../ui/movil/cerebros.js")];
+    let fuentes = [include_str!("../ui/movil/movil.js"), include_str!("../ui/movil/escena.js"), include_str!("../ui/movil/ajustes.js"), include_str!("../ui/movil/cerebros.js"), include_str!("../ui/movil/agentes.js")];
     let patrones: Vec<&str> = ["GET", "POST", "PUT", "DELETE"].iter().flat_map(|m| crate::remoto::patrones_remotos(m)).collect();
     let casa = |ruta: &str, patron: &str| {
         let (r, p): (Vec<&str>, Vec<&str>) = (ruta.split('/').collect(), patron.split('/').collect());
@@ -437,8 +440,11 @@ async fn en_local_todo_sigue_igual() {
     let r = pedir(Method::POST, &b.url("/api/config/acciones/abrir"), &[("origin", "https://evil.com".to_string())]).await;
     assert_eq!(r.status().as_u16(), 403, "un Origin ajeno no puede cambiar nada ni en local");
 
-    // Host ajeno con el acceso apagado: 403, no 401 ni el handler.
+    // Host ajeno con el acceso apagado: 503 «apagado» (no 401 ni el handler). Con el acceso encendido, 403.
     b.remoto.ajustar(false, false).unwrap();
+    let r = pedir(Method::GET, &b.url("/api/sesiones"), &[("host", "evil.com".to_string())]).await;
+    assert_eq!(r.status().as_u16(), 503, "apagado: 503, y la app no lo toma por revocado");
+    b.remoto.ajustar(true, false).unwrap();
     let r = pedir(Method::GET, &b.url("/api/sesiones"), &[("host", "evil.com".to_string())]).await;
     assert_eq!(r.status().as_u16(), 403, "un Host ajeno está prohibido siempre");
 }
@@ -567,7 +573,7 @@ async fn la_cookie_del_emparejamiento_es_persistente_y_cerrada() {
     let r = crate::apimovil::canjear(&remoto, c).await;
     assert_eq!(r.status(), StatusCode::NO_CONTENT);
     let cookie = r.headers().get(header::SET_COOKIE).unwrap().to_str().unwrap().to_string();
-    for parte in ["Max-Age=31536000", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
+    for parte in ["Max-Age=7776000", "HttpOnly", "Secure", "SameSite=Strict", "Path=/"] {
         assert!(cookie.contains(parte), "falta {parte} en {cookie}");
     }
     assert!(cookie.starts_with(&format!("{COOKIE}=")));
@@ -591,4 +597,116 @@ async fn emparejar_da_token_y_revocar_lo_deja_en_401() {
     let id = b.remoto.valido(&token).unwrap();
     b.remoto.revocar(&id).unwrap();
     assert_eq!(pedir(Method::GET, &b.url("/api/sesiones"), &cab).await.status().as_u16(), 401);
+}
+
+// ---------- v28: sistemas desde el teléfono ----------
+
+#[test]
+fn la_lista_corta_de_acciones_del_movil_es_exacta() {
+    for accion in ["pausar", "reanudar", "apagar", "aprobar", "rechazar", "tarea"] {
+        assert!(accion_sistema_permitida(accion), "«{accion}» debería estar permitida");
+    }
+    for accion in ["revertir", "archivar", "lanzar", "ampliar", "volver-version", "deshacer-definicion", "", "PAUSAR"] {
+        assert!(!accion_sistema_permitida(accion), "«{accion}» no debería estar permitida");
+    }
+}
+
+#[test]
+fn los_sistemas_del_movil_van_por_sus_propias_rutas() {
+    let get = patrones_remotos("GET");
+    let post = patrones_remotos("POST");
+    assert!(get.contains(&"/api/movil/sistemas"), "GET falta la lista móvil: {get:?}");
+    assert!(get.contains(&"/api/movil/sistemas/{id}"), "GET falta la ficha móvil: {get:?}");
+    assert!(post.contains(&"/api/movil/sistemas/{id}/{accion}"), "POST falta la acción móvil: {post:?}");
+    assert!(!post.contains(&"/api/sistemas/{id}/{accion}"), "la acción del PC no se puede abrir al móvil");
+    assert!(!get.contains(&"/api/sistemas"), "la lista del PC no se puede abrir al móvil");
+}
+
+#[tokio::test]
+async fn las_rutas_de_sistemas_del_movil_pasan_y_lo_del_pc_sigue_cerrado() {
+    let b = arrancar("sistemas-movil").await;
+    let (token, _) = b.tailnet();
+    let sin_token = [("host", "pc.tail.ts.net".to_string())];
+    let con_token = b.cabeceras_tailnet(&token);
+
+    let r = pedir(Method::GET, &b.url("/api/movil/sistemas"), &sin_token).await;
+    assert_eq!(r.status().as_u16(), 401, "sin token no se ven los sistemas");
+    let r = pedir(Method::GET, &b.url("/api/movil/sistemas"), &con_token).await;
+    assert_eq!(r.status().as_u16(), 200, "con token, la lista móvil responde");
+
+    for ruta in ["/api/sistemas/x1-0/pausar", "/api/sistemas/x1-0/revertir"] {
+        let r = pedir(Method::POST, &b.url(ruta), &con_token).await;
+        assert_eq!(r.status().as_u16(), 403, "{ruta}: el prefijo del PC sigue cerrado al móvil");
+    }
+
+    let r = pedir(Method::POST, &b.url("/api/movil/sistemas/x1-0/pausar"), &con_token).await;
+    assert_eq!(r.status().as_u16(), 200, "la acción por la ruta propia del móvil sí pasa");
+}
+
+#[test]
+fn el_token_caduca_a_los_90_dias() {
+    let (_, remoto) = remoto_de_prueba("caducidad");
+    let token = remoto.canjear(&remoto.nuevo_codigo().unwrap(), "n", "m").unwrap();
+    assert!(remoto.valido(&token).is_some(), "recién emparejado vale");
+
+    remoto.cambiar(|d| d.dispositivos[0].visto = crate::memoria::unix_secs() - CADUCA_S - 10).unwrap();
+    assert!(remoto.valido(&token).is_none(), "sin usarse más de CADUCA_S hay que volver a vincular");
+
+    remoto.cambiar(|d| d.dispositivos[0].visto = crate::memoria::unix_secs() - 3600).unwrap();
+    assert!(remoto.valido(&token).is_some(), "una hora sin usarse no lo caduca");
+}
+
+#[test]
+fn cinco_fallos_bloquean_el_emparejamiento() {
+    let (_, remoto) = remoto_de_prueba("limite-fallos");
+    let codigo = remoto.nuevo_codigo().unwrap();
+    for _ in 0..MAX_FALLOS {
+        assert!(remoto.canjear("malo", "n", "m").is_none());
+    }
+    assert!(remoto.bloqueado(), "cinco fallos bloquean la ventana");
+    assert!(remoto.canjear(&codigo, "n", "m").is_none(), "bloqueado, ni el código bueno vale");
+}
+
+#[test]
+fn acertar_reinicia_la_cuenta_de_fallos() {
+    let (_, remoto) = remoto_de_prueba("limite-reinicio");
+    let codigo = remoto.nuevo_codigo().unwrap();
+    for _ in 0..(MAX_FALLOS - 1) {
+        assert!(remoto.canjear("malo", "n", "m").is_none());
+    }
+    assert!(!remoto.bloqueado(), "cuatro fallos todavía no bloquean");
+    assert!(remoto.canjear(&codigo, "n", "m").is_some(), "el código bueno pasa antes del límite");
+    assert!(!remoto.bloqueado(), "acertar reinicia la cuenta");
+}
+
+#[test]
+fn la_cookie_lleva_el_token_y_los_atributos_cerrados() {
+    let c = cookie_de("abc");
+    for parte in ["lince_disp=abc", "Max-Age=7776000", "HttpOnly", "Secure", "SameSite=Strict"] {
+        assert!(c.contains(parte), "falta «{parte}» en {c}");
+    }
+}
+
+#[tokio::test]
+async fn movil_renueva_la_cookie_y_la_api_no() {
+    let b = arrancar("cookie-deslizante").await;
+    let (token, _) = b.tailnet();
+    let cab = b.cabeceras_tailnet(&token);
+
+    let r = pedir(Method::GET, &b.url("/movil"), &cab).await;
+    assert_eq!(r.status().as_u16(), 200);
+    let set = r
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find(|v| v.starts_with(&format!("{COOKIE}=")))
+        .unwrap_or_else(|| panic!("GET /movil debería renovar la cookie"))
+        .to_string();
+    assert!(set.starts_with("lince_disp="));
+    assert!(set.contains("Max-Age=7776000"), "sin Max-Age sería de sesión y olvidaría el vínculo: {set}");
+
+    let r = pedir(Method::GET, &b.url("/api/sesiones"), &cab).await;
+    assert_eq!(r.status().as_u16(), 200);
+    assert!(r.headers().get(header::SET_COOKIE).is_none(), "solo /movil renueva la cookie");
 }

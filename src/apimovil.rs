@@ -1,7 +1,7 @@
 //! Rutas del acceso móvil (Configuración → App móvil), emparejamiento y vigilancia de Tailscale.
 use crate::{
     Compartido,
-    remoto::{COOKIE, ClienteRemoto, Remoto},
+    remoto::{ClienteRemoto, Remoto, cookie_de},
     tailscale::{Diagnostico, Serve},
 };
 use axum::{
@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::Digest;
 use std::{
     sync::{Arc, OnceLock, PoisonError},
     time::{Duration, Instant},
@@ -238,11 +239,11 @@ pub struct Canje {
 
 /// Canjea el código del QR. El token solo viaja en la cookie `HttpOnly`: la página no lo ve.
 pub async fn canjear(remoto: &Remoto, c: Canje) -> Response {
+    if remoto.bloqueado() {
+        return err(StatusCode::TOO_MANY_REQUESTS, "demasiados intentos: espera un minuto y genera otro QR en el PC");
+    }
     match remoto.canjear(&c.codigo, &c.nombre, &c.modelo) {
-        Some(token) => {
-            let cookie = format!("{COOKIE}={token}; Path=/; Max-Age=31536000; HttpOnly; Secure; SameSite=Strict");
-            (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response()
-        }
+        Some(token) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie_de(&token))]).into_response(),
         None => err(StatusCode::GONE, "el código ya se usó o venció: genera otro QR en el PC"),
     }
 }
@@ -258,8 +259,37 @@ fn fijo(tipo: &'static str, cuerpo: &'static [u8]) -> Response {
 }
 const JS: &str = "text/javascript; charset=utf-8";
 
-pub async fn pagina() -> Html<&'static str> {
-    Html(include_str!("../ui/movil/index.html"))
+const INDEX_HTML: &str = include_str!("../ui/movil/index.html");
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in b.chunks(3) {
+        let n = c.iter().fold(0u32, |a, &x| a << 8 | u32::from(x)) << (8 * (3 - c.len()));
+        for i in 0..=c.len() {
+            s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+        }
+        s.extend(std::iter::repeat_n('=', 3 - c.len()));
+    }
+    s
+}
+
+/// Política de `/movil`: solo lo propio. El único script en línea es el mapa de importaciones, que entra por su hash;
+/// los estilos van en `movil.css` y el JS los pone con `element.style` (permitido), nunca con `style=""`.
+pub fn csp_movil(html: &str) -> String {
+    let hash = html
+        .split_once("<script type=\"importmap\">")
+        .and_then(|(_, resto)| resto.split_once("</script>"))
+        .map(|(cuerpo, _)| format!(" 'sha256-{}'", base64(&sha2::Sha256::digest(cuerpo.as_bytes()))))
+        .unwrap_or_default();
+    format!(
+        "default-src 'none'; script-src 'self'{hash}; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; \
+         manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    )
+}
+
+pub async fn pagina() -> Response {
+    ([(header::CONTENT_SECURITY_POLICY, csp_movil(INDEX_HTML)), (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string())], Html(INDEX_HTML)).into_response()
 }
 
 pub async fn archivo(Path(archivo): Path<String>) -> Response {
@@ -268,6 +298,7 @@ pub async fn archivo(Path(archivo): Path<String>) -> Response {
         "escena.js" => fijo(JS, include_bytes!("../ui/movil/escena.js")),
         "cerebros.js" => fijo(JS, include_bytes!("../ui/movil/cerebros.js")),
         "ajustes.js" => fijo(JS, include_bytes!("../ui/movil/ajustes.js")),
+        "agentes.js" => fijo(JS, include_bytes!("../ui/movil/agentes.js")),
         "movil.css" => fijo("text/css; charset=utf-8", include_bytes!("../ui/movil/movil.css")),
         // El alcance incluye `/movil` sin barra final.
         "sw.js" => ([(header::CONTENT_TYPE, JS), (header::HeaderName::from_static("service-worker-allowed"), "/movil")], include_str!("../ui/movil/sw.js")).into_response(),

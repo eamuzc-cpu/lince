@@ -1,6 +1,6 @@
 /* Caché SOLO del shell (página, estilos, scripts, fuentes). Nunca de /api ni de /movil/ping o /movil/emparejar. */
-const CACHE = 'lince-shell-v3';
-const SHELL = ['/movil', '/movil/movil.css', '/movil/movil.js', '/movil/escena.js', '/movil/ajustes.js', '/movil/cerebros.js', '/md.js', '/vendor/marked.js', '/vendor/purify.js', '/vendor/three.module.js',
+const CACHE = 'lince-shell-v4';
+const SHELL = ['/movil', '/movil/movil.css', '/movil/movil.js', '/movil/escena.js', '/movil/ajustes.js', '/movil/agentes.js', '/movil/cerebros.js', '/md.js', '/vendor/marked.js', '/vendor/purify.js', '/vendor/three.module.js',
   '/vendor/addons/controls/OrbitControls.js', '/vendor/addons/renderers/CSS2DRenderer.js', '/assets/favicon.svg',
   '/vendor/fonts/ibm-plex-sans-latin-400-normal.woff2', '/vendor/fonts/ibm-plex-sans-latin-500-normal.woff2', '/vendor/fonts/jetbrains-mono-latin-400-normal.woff2', '/vendor/fonts/space-grotesk-latin-600-normal.woff2'];
 

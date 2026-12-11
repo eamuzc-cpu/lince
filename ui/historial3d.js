@@ -6,6 +6,54 @@ import {crearImpulsos} from '/impulsos3d.js';
 
 export const ORIGEN = [960, 1450, -100];
 const N_ETIQUETAS = 24, RADIO_PICK = 14;
+/** v29: el historial guarda hasta MAX_CONV conversaciones; las más antiguas se las come el agujero negro del centro. */
+export const MAX_CONV = 50;
+const T_COMER = 2.2, T_VIAJE = 1.3;
+
+/** Corrimiento al rojo: 0 = la más reciente (azul) → 1 = la más antigua (roja), pasando por un blanco cálido. */
+export function corrimiento(THREE, e) {
+  const azul = new THREE.Color('#5E9BFF'), blanco = new THREE.Color('#EDE6D6'), rojo = new THREE.Color('#E0473A');
+  return e < .5 ? azul.lerp(blanco, e * 2) : blanco.lerp(rojo, (e - .5) * 2);
+}
+
+/** Agujero negro tipo Gargantúa: horizonte negro, disco de acreción con Doppler y el anillo de fotones doblado por la lente. */
+function crearAgujero(THREE) {
+  const g = new THREE.Group(), uni = {uT: {value: 0}, uHambre: {value: 0}};
+  const ruido = `float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
+    float ruido(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}`;
+  const vert = 'varying vec2 vP; void main(){ vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }';
+  const mat = frag => new THREE.ShaderMaterial({uniforms: uni, vertexShader: vert, fragmentShader: frag, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide});
+  const horizonte = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 24), new THREE.MeshBasicMaterial({color: 0x000000}));
+  const disco = new THREE.Mesh(new THREE.RingGeometry(1.5, 6.5, 192, 1), mat(`uniform float uT, uHambre; varying vec2 vP; ${ruido}
+    void main(){
+      float r = length(vP), a = atan(vP.y, vP.x), x = (r - 1.5) / 5.;
+      float giro = a + uT * 1.4 / r;                                   // lo de adentro gira más rápido
+      float b = ruido(vec2(giro * 5., r * 2.)) * .55 + ruido(vec2(giro * 15., r * 7.)) * .45;
+      float I = pow(1. - x, 2.4) * smoothstep(0., .05, x) * (.4 + .8 * b) * (1. + .6 * cos(a)) * (1. + uHambre);
+      gl_FragColor = vec4(mix(vec3(1., .94, .82), vec3(1., .5, .15), x) * I, I);
+    }`));
+  disco.rotation.x = -Math.PI / 2 + .2;
+  // Siempre de cara a la cámara: el anillo de fotones fino y el disco de detrás, arqueado por encima del horizonte.
+  const lente = new THREE.Mesh(new THREE.RingGeometry(1.01, 2.8, 192, 1), mat(`uniform float uT, uHambre; varying vec2 vP; ${ruido}
+    void main(){
+      float r = length(vP), a = atan(vP.y, vP.x);
+      float fotones = exp(-pow((r - 1.07) / .045, 2.)) * 1.3;
+      float arco = pow(max(0., 1. - (r - 1.1) / 1.7), 3.) * smoothstep(-.2, .9, vP.y / r) * (.5 + .5 * ruido(vec2(a * 8. + uT * .5, r * 4.)));
+      float I = (fotones + arco * .55) * (1. + uHambre * .7);
+      gl_FragColor = vec4(vec3(1., .86, .62) * I, I);
+    }`));
+  g.add(horizonte, disco, lente);
+  let destello = -10;
+  return {
+    grupo: g,
+    destello(t) { destello = t; },
+    cuadro(t, camera, hambre) {
+      uni.uT.value = t;
+      uni.uHambre.value += ((hambre ? .8 : 0) + Math.max(0, 1 - (t - destello) / .6) * 1.6 - uni.uHambre.value) * .15;
+      lente.quaternion.copy(camera.quaternion);
+    },
+  };
+}
 const TIPO = {hub: 0, conv: 1, hecho: 2};
 const AMBAR = '#E59A38', CIAN = '#4CC9B0', BERMELLON = '#D9534F';
 const fecha = ms => new Date(ms).toLocaleDateString('es-CL', {day: '2-digit', month: '2-digit', year: 'numeric'});
@@ -18,6 +66,9 @@ export function crearHistorial(ctx) {
   const estado = {datos: null, texto: '', sel: -1, sobre: -1, busqueda: '', aciertos: [], acierto: -1, cargando: false, pickMs: 0};
   let N = 0, pos, nodos = [], estrellas = null, hubs = null, capas = {}, colores = [], idx, reloj = 0, vuelo = null, tEtq = 0, tPulso = 0, encuadrado = false, radio = 230, pide = null;
 
+  const agujero = crearAgujero(THREE); grupo.add(agujero.grupo);
+  const comidas = new Map(); // id de conversación → {t0, desde: [x, y, z]}: va cayendo en espiral al agujero
+  let arrastre = null, viaje = null, hambre = false, edades = new Map(), avisoHasta = 0;
   let cal = calidadDe(ctx.prefs?.().calidad), destellos = false;
   const giro = crearGiro({THREE, camera, controls, centro: () => centro.clone().add(medio)});
   const tramosArco = () => Math.round(cal.arcos * 2 / 3);
@@ -53,14 +104,14 @@ export function crearHistorial(ctx) {
   /* ---------- datos y construcción ---------- */
   async function cargar() {
     if (estado.cargando) return;
-    estado.cargando = true; info.textContent = estado.datos ? 'Actualizando…' : 'Cargando…';
+    estado.cargando = true; if (performance.now() > avisoHasta) info.textContent = estado.datos ? 'Actualizando…' : 'Cargando…';
     try {
       const r = await fetch('/api/constelacion/historial');
       if (!r.ok) throw new Error(await r.text());
       const texto = await r.text();
       if (texto !== estado.texto) { estado.texto = texto; construir(JSON.parse(texto)); }
       const d = estado.datos;
-      info.textContent = d.conversaciones.length || d.hechos.length ? `${d.conversaciones.length} conversaciones · ${d.hechos.length} hechos · ${d.proyectos.length} proyectos` : 'Todavía no hay historial.';
+      if (performance.now() > avisoHasta) info.textContent = d.conversaciones.length || d.hechos.length ? `${d.conversaciones.length} conversaciones · ${d.hechos.length} hechos · ${d.proyectos.length} proyectos` : 'Todavía no hay historial.';
     } catch (e) { info.textContent = `No se pudo cargar: ${String(e.message ?? e).slice(0, 80)}`; }
     finally { estado.cargando = false; }
   }
@@ -93,22 +144,62 @@ export function crearHistorial(ctx) {
     // Se encuadra la nube real (con pocos proyectos no está centrada en el cerebro).
     if (N) caja.getCenter(medio); else medio.set(0, 0, 0);
     radio = 70; for (let i = 0; i < N; i++) radio = Math.max(radio, Math.hypot(pos[3 * i] - medio.x, pos[3 * i + 1] - medio.y, pos[3 * i + 2] - medio.z));
+    // Edad: 0 la más reciente, 1 la más antigua. Lo viejo gira y cae hacia el agujero del centro.
+    const orden = d.conversaciones.map((c, k) => k).sort((a, b) => d.conversaciones[b].actualizada - d.conversaciones[a].actualizada);
+    // Cada conversación ocupa su lugar fijo en una espiral de MAX_CONV lugares (la más nueva afuera): con pocas, la espiral no se deforma.
+    edades = new Map(orden.map((k, r) => [k, Math.min(1, r / (MAX_CONV - 1))]));
+    const VUELTAS = 2, R0 = Math.max(radio, 60 + MAX_CONV * 3.2);
+    // e^.7: los lugares de afuera (los recientes) quedan más separados; con pocas conversaciones no se amontonan en un arco.
+    const lugar = e => { const q = -(e ** .7) * VUELTAS * 6.2832, r = R0 * (1 - .8 * e ** .9); return [medio.x + Math.cos(q) * r, medio.y + Math.sin(e * 19) * R0 * .03, medio.z + Math.sin(q) * r]; };
+    const viejo = pos.slice();
+    nodos.forEach((nd, i) => { if (nd[3] === TIPO.conv) pos.set(lugar(edades.get(nd[5])), 3 * i); });
+    // Los hechos viajan con su conversación (a no más de 24 de ella): antes quedaban donde los puso el servidor y sus anclas cruzaban el mapa.
+    for (const [hh, cc] of d.anclas) {
+      if (nodos[hh][3] !== TIPO.hecho || nodos[cc][3] !== TIPO.conv) continue;
+      const dx = viejo[3 * hh] - viejo[3 * cc], dy = viejo[3 * hh + 1] - viejo[3 * cc + 1], dz = viejo[3 * hh + 2] - viejo[3 * cc + 2], l = Math.hypot(dx, dy, dz), k = l > 24 ? 24 / l : 1;
+      pos.set([pos[3 * cc] + dx * k, pos[3 * cc + 1] + dy * k, pos[3 * cc + 2] + dz * k], 3 * hh);
+    }
+    // Cada proyecto, dentro de la espiral y mirando hacia sus conversaciones: sus hilos salen como rayos, no se cruzan.
+    nodos.forEach((nd, i) => {
+      if (nd[3] !== TIPO.hub) return;
+      let sx = 0, sz = 0;
+      nodos.forEach((c, j) => { if (c[3] === TIPO.conv && c[4] === nd[4]) { sx += pos[3 * j] - medio.x; sz += pos[3 * j + 2] - medio.z; } });
+      if (sx || sz) { const a = Math.atan2(sz, sx); pos.set([medio.x + Math.cos(a) * R0 * .42, medio.y, medio.z + Math.sin(a) * R0 * .42], 3 * i); }
+    });
+    radio = Math.max(radio, R0);
+    // Lugares libres: estrellas apagadas (sin clic) y el rastro tenue de la espiral.
+    const libres = Array.from({length: Math.max(0, MAX_CONV - orden.length)}, (_, j) => lugar((orden.length + j) / (MAX_CONV - 1)));
+    const lleno = Math.min(1, orden.length / MAX_CONV);
+    const rastro = Array.from({length: 241}, (_, j) => lugar(j / 240));
+    agujero.grupo.position.copy(medio); agujero.grupo.scale.setScalar(Math.max(9, radio * .04)); // el disco llega a ~0,26 del radio: la última vuelta roza el borde
+    // Más de MAX_CONV: las más antiguas (y no abiertas en una pestaña) van al agujero.
+    orden.slice(MAX_CONV).map(k => d.conversaciones[k]).filter(c => !c.abierta).forEach((c, j) => { if (!comidas.has(c.id)) comidas.set(c.id, {t0: null, espera: j * .45}); });
     colores = d.proyectos.map(p => new THREE.Color(PALETA[p.hue % PALETA.length]));
     const marcas = nodos.map((_, i) => i).filter(i => nodos[i][3] !== TIPO.hub);
     idx = new Int32Array(N).fill(-1);
     const n = marcas.length, p = new Float32Array(n * 3), c = new Float32Array(n * 3), tam = new Float32Array(n), al = new Float32Array(n), pul = new Float32Array(n).fill(-100), rgb = {};
-    const ambar = new THREE.Color(AMBAR), roja = new THREE.Color(BERMELLON);
+    const ambar = new THREE.Color(AMBAR);
     marcas.forEach((i, k) => {
       idx[i] = k; p.set(punto(i), 3 * k);
       const conv = nodos[i][3] === TIPO.conv ? d.conversaciones[nodos[i][5]] : null;
-      const col = !conv ? ambar : conv.estado === 'interrumpida' ? roja : colores[nodos[i][4]];
+      const col = !conv ? ambar : corrimiento(THREE, edades.get(nodos[i][5]) ?? 0);
       col.getRGB(rgb, THREE.SRGBColorSpace); c.set([rgb.r, rgb.g, rgb.b], 3 * k);
       tam[k] = conv ? 17 + Math.min(14, Math.log2(1 + conv.mensajes) * 2.4) : 10;
-      al[k] = conv ? .9 : .7;
+      al[k] = conv ? .55 + .4 * lleno : .7; // cuanto más lleno el historial, más brillan las guardadas
     });
     const g = new THREE.BufferGeometry();
     for (const [nombre, datos, m] of [['position', p, 3], ['aColor', c, 3], ['aSize', tam, 1], ['aAlpha', al, 1], ['aPulso', pul, 1]]) g.setAttribute(nombre, new THREE.BufferAttribute(datos, m));
     estrellas = new THREE.Points(g, materialEstrellas(THREE, renderer.getPixelRatio(), reloj, cal.halo)); estrellas.frustumCulled = false; grupo.add(estrellas);
+    // Las apagadas comparten material (mismo tiempo y halo); no están en `nodos`, así que no se pueden elegir ni arrastrar.
+    const gv = new THREE.BufferGeometry(), nl = libres.length;
+    gv.setAttribute('position', new THREE.BufferAttribute(new Float32Array(libres.flat()), 3));
+    gv.setAttribute('aColor', new THREE.BufferAttribute(new Float32Array(nl * 3).fill(.62), 3));
+    gv.setAttribute('aSize', new THREE.BufferAttribute(new Float32Array(nl).fill(9), 1));
+    gv.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(nl).fill(.16), 1));
+    gv.setAttribute('aPulso', new THREE.BufferAttribute(new Float32Array(nl).fill(-100), 1));
+    capas.libres = new THREE.Points(gv, estrellas.material); capas.libres.frustumCulled = false; capas.libres.visible = nl > 0; grupo.add(capas.libres);
+    const gr = new THREE.BufferGeometry().setFromPoints(rastro.map(q => new THREE.Vector3(...q)));
+    capas.rastro = new THREE.Line(gr, new THREE.LineBasicMaterial({color: 0x9AA3A6, transparent: true, opacity: .07, depthWrite: false})); capas.rastro.frustumCulled = false; grupo.add(capas.rastro);
     estrellas.userData = {tam: tam.slice(), al: al.slice(), marcas};
     const deHub = nodos.map((_, i) => i).filter(i => nodos[i][3] === TIPO.hub);
     hubs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({transparent: true, opacity: .55}), Math.max(1, deHub.length));
@@ -180,6 +271,27 @@ export function crearHistorial(ctx) {
     if (estado.busqueda) { estado.busqueda = ''; estado.aciertos = []; campo.value = ''; cuenta.textContent = ''; }
     pintar(); mostrarFicha();
     if (volarA) volar(mundo(i), nodos[i][3] === TIPO.hub ? 260 : 170);
+  }
+  /** Clic en una conversación: la cámara viaja hasta su estrella, que crece, y al llegar se abre su chat (y su director). */
+  function viajarA(i) {
+    const c = convDe(i);
+    if (ctx.reducir()) { Promise.resolve(ctx.abrirConversacion(c.id)).then(() => M.verSistema?.('principal')); return; }
+    seleccionar(i, {volarA: false});
+    const destino = mundo(i);
+    mover(destino.clone().addScaledVector(camera.position.clone().sub(destino).normalize(), 34), destino, T_VIAJE);
+    viaje = {i, id: c.id, t0: reloj};
+  }
+  /** Al agujero: cae en espiral y, al cruzar el horizonte, se borra (se puede deshacer hasta cerrar Lince). */
+  function comer(id, desde) { comidas.set(id, {t0: reloj, desde, espera: 0}); }
+  async function devorar(id, titulo) {
+    const r = await fetch(`/api/historial/${encodeURIComponent(id)}`, {method: 'DELETE'}).catch(() => null);
+    if (!r?.ok) { comidas.delete(id); info.textContent = `No se pudo borrar «${recorte(titulo || '(sin título)', 30)}».`; cargar(); return; }
+    const deshacer = btn('Deshacer', 'Sacarla del agujero', async () => {
+      await fetch(`/api/historial/${encodeURIComponent(id)}/recuperar`, {method: 'POST'}); comidas.delete(id); avisoHasta = 0; ctx.alCambiarHistorial?.(); cargar();
+    }, 'c-mini');
+    info.replaceChildren(`«${recorte(titulo || '(sin título)', 30)}» cayó al agujero negro. `, deshacer); avisoHasta = performance.now() + 10000;
+    ctx.alCambiarHistorial?.();
+    if (![...comidas.values()].some(c => !c.hecha)) setTimeout(cargar, 400); // el resto de la cola termina antes de redibujar
   }
   function soltar() {
     if (estado.sel < 0) return false;
@@ -274,14 +386,57 @@ export function crearHistorial(ctx) {
   const activo = () => grupo.visible && M.sector === 'historial' && !M.vuelo;
   const local = ev => { const r = renderer.domElement.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; };
   let abajo = null;
-  renderer.domElement.addEventListener('pointerdown', e => { abajo = {x: e.clientX, y: e.clientY, t: performance.now()}; });
+  const esConv = i => i >= 0 && nodos[i][3] === TIPO.conv;
+  const convDe = i => estado.datos.conversaciones[nodos[i][5]];
+  /** Centro del agujero en pantalla y su radio aparente (para soltar encima). */
+  function agujeroEnPantalla() {
+    const r = renderer.domElement, v = agujero.grupo.getWorldPosition(new THREE.Vector3()), b = v.clone().add(new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar(agujero.grupo.scale.x * 3));
+    const a = v.project(camera), c = b.project(camera), aPx = (p => ({x: (p.x * .5 + .5) * r.clientWidth, y: (.5 - p.y * .5) * r.clientHeight}));
+    const A = aPx(a), C = aPx(c);
+    return {x: A.x, y: A.y, r: Math.max(36, Math.hypot(C.x - A.x, C.y - A.y)), delante: a.z < 1};
+  }
+  const sobreAgujero = (x, y) => { const s = agujeroEnPantalla(); return s.delante && Math.hypot(x - s.x, y - s.y) <= s.r; };
+  renderer.domElement.addEventListener('pointerdown', e => {
+    abajo = {x: e.clientX, y: e.clientY, t: performance.now()};
+    if (e.button !== 0 || !activo() || viaje) return;
+    const i = picar(...local(e));
+    // Una conversación bajo el cursor se puede arrastrar: la órbita se congela mientras tanto.
+    if (esConv(i) && !comidas.has(convDe(i).id)) { arrastre = {i, mueve: false, desde: punto(i)}; controls.enabled = false; }
+  });
   renderer.domElement.addEventListener('pointerup', e => {
     const a = abajo; abajo = null;
+    if (arrastre) {
+      const {i, mueve, desde} = arrastre; arrastre = null; controls.enabled = true; hambre = false;
+      if (mueve) {
+        if (sobreAgujero(...local(e))) comer(convDe(i).id, punto(i));
+        else moverEstrella(i, desde);
+        return;
+      }
+    }
     if (!a || e.button !== 0 || !activo() || Math.hypot(e.clientX - a.x, e.clientY - a.y) > 5 || performance.now() - a.t > 500) return;
     const i = picar(...local(e));
-    if (i < 0) soltar(); else seleccionar(i);
+    if (i < 0) soltar(); else if (esConv(i)) viajarA(i); else seleccionar(i);
   });
+  /** Pone la estrella `i` en `p` (coordenadas del grupo): posición, etiqueta y buffer. */
+  function moverEstrella(i, p) {
+    pos.set(p, 3 * i);
+    const k = idx[i], at = estrellas?.geometry.attributes.position;
+    if (k >= 0 && at) { at.array.set(p, 3 * k); at.needsUpdate = true; }
+  }
   renderer.domElement.addEventListener('pointermove', e => {
+    if (arrastre) {
+      if (!arrastre.mueve && abajo && Math.hypot(e.clientX - abajo.x, e.clientY - abajo.y) < 6) return;
+      arrastre.mueve = true;
+      // La estrella sigue al cursor en el plano que la cruza de frente a la cámara.
+      const [x, y] = local(e), r = renderer.domElement, ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(x / r.clientWidth * 2 - 1, 1 - y / r.clientHeight * 2), camera);
+      const p = mundo(arrastre.i), plano = new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), p), q = new THREE.Vector3();
+      if (ray.ray.intersectPlane(plano, q)) moverEstrella(arrastre.i, q.sub(centro).toArray());
+      hambre = sobreAgujero(x, y);
+      renderer.domElement.style.cursor = hambre ? 'crosshair' : 'grabbing';
+      tEtq = 0;
+      return;
+    }
     if (!activo() || abajo) return;
     if (!pide) requestAnimationFrame(() => {
       const ev = pide; pide = null; if (!ev || !activo()) return;
@@ -331,7 +486,8 @@ export function crearHistorial(ctx) {
         if (empezando || !estado.datos) { if (N) vistaTotal(); cargar(); }
         if (!empezando) { if (N && !encuadrado) { encuadrado = true; encuadrar(); } mostrarFicha(); }
       } else {
-        hud.hidden = true; ficha.hidden = true; vuelo = null;
+        hud.hidden = true; ficha.hidden = true; vuelo = null; viaje = null; hambre = false;
+        if (arrastre) { moverEstrella(arrastre.i, arrastre.desde); arrastre = null; controls.enabled = true; }
         if (!empezando) grupo.visible = false;
       }
     },
@@ -348,10 +504,31 @@ export function crearHistorial(ctx) {
         nodos.forEach((n, i) => { if (n[3] === TIPO.conv && estado.datos.conversaciones[n[5]].abierta) a.array[idx[i]] = t; });
         a.needsUpdate = true;
       }
-      if (vuelo) {
+      if (vuelo && (M.vuelo || M.viaje)) { vuelo.t0 = t; vuelo.desde = null; } // espera a que termine el viaje grande: nunca le pelea la cámara
+      else if (vuelo) {
+        vuelo.desde ??= {pos: camera.position.clone(), tgt: controls.target.clone()};
         const k = Math.min(1, (t - vuelo.t0) / vuelo.dur), e = k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
         camera.position.lerpVectors(vuelo.desde.pos, vuelo.hasta.pos, e); controls.target.lerpVectors(vuelo.desde.tgt, vuelo.hasta.tgt, e);
         if (k >= 1) vuelo = null;
+      }
+      agujero.cuadro(t, camera, hambre);
+      const T = estrellas.geometry.attributes.aSize, tam = estrellas.userData.tam;
+      for (const [id, c] of comidas) {
+        const i = nodoDeConversacion(id);
+        if (i < 0) { if (c.hecha || c.t0 === null) comidas.delete(id); continue; }
+        if (c.t0 === null) { if (M.sector !== 'historial' || M.vuelo) continue; c.t0 = t + c.espera; c.desde = punto(i); }
+        const f = (t - c.t0) / T_COMER;
+        if (f < 0 || c.hecha) continue;
+        if (f >= 1) { c.hecha = true; agujero.destello(t); moverEstrella(i, medio.toArray()); T.array[idx[i]] = 0; T.needsUpdate = true; devorar(id, convDe(i).t); continue; }
+        // Espiral que se cierra y acelera al acercarse al horizonte.
+        const [x, y, z] = c.desde, dx = x - medio.x, dz = z - medio.z, s = (1 - f) ** 1.7, q = f * f * Math.PI * 3.2;
+        moverEstrella(i, [medio.x + (dx * Math.cos(q) - dz * Math.sin(q)) * s, medio.y + (y - medio.y) * s, medio.z + (dx * Math.sin(q) + dz * Math.cos(q)) * s]);
+        T.array[idx[i]] = tam[idx[i]] * (1 + f * .6) * (1 - f) ** .5; T.needsUpdate = true;
+      }
+      if (viaje) {
+        const f = Math.min(1, (t - viaje.t0) / T_VIAJE);
+        if (idx[viaje.i] >= 0) { T.array[idx[viaje.i]] = tam[idx[viaje.i]] * (1.6 + 5 * f * f); T.needsUpdate = true; }
+        if (f >= 1) { const id = viaje.id; viaje = null; pintar(); Promise.resolve(ctx.abrirConversacion(id)).then(() => M.verSistema?.('principal')); } // a las órbitas, frente a su director
       }
       estado.girando = giro.cuadro(M.sector === 'historial' && !M.vuelo && !vuelo && !ctx.reducir() && ctx.prefs().girar,
         estado.sel >= 0 || estado.sobre >= 0 || !!estado.busqueda || document.activeElement === campo);
@@ -384,6 +561,8 @@ export function crearHistorial(ctx) {
     /** Los datos al día de una conversación (para «ver en 3D lo que tocó»). */
     async conversacion(id) { await cargar(); return estado.datos?.conversaciones.find(c => c.id === id) ?? null; },
     diagnostico: () => ({girando: !!estado.girando, chispas: impulsos.activos(), pool: impulsos.maximo(), aristas: impulsos.aristas(), nodos: N, conversaciones: estado.datos?.conversaciones.length ?? 0, hechos: estado.datos?.hechos.length ?? 0, compartidos: estado.datos?.compartidos.length ?? 0,
-      sel: estado.sel, pickMs: estado.pickMs, visible: grupo.visible, etiquetas: etiquetas.filter(e => e.o.visible).length}),
+      sel: estado.sel, pickMs: estado.pickMs, visible: grupo.visible, etiquetas: etiquetas.filter(e => e.o.visible).length,
+      agujero: grupo.visible ? (({x, y, r}) => {const b = renderer.domElement.getBoundingClientRect(); return {x: b.left + x, y: b.top + y, r};})(agujeroEnPantalla()) : null,
+      cayendo: [...comidas.values()].filter(c => !c.hecha).length, viajando: !!viaje}),
   };
 }

@@ -1,4 +1,4 @@
-// E2E v23: sistemas hijos de punta a punta con CLIs FALSAS (no gasta cuota). Un Lince aislado: el Director principal propone,
+﻿// E2E v23: sistemas hijos de punta a punta con CLIs FALSAS (no gasta cuota). Un Lince aislado: el Director principal propone,
 // se lanza, el director hijo arma su equipo y ordena, entrega, se rechaza y se revierte; además: lo escrito fuera de la carpeta
 // del contrato vuelve atrás, un hijo no usa agentes del principal ni crea sistemas, y «apagar» mata también a los nietos.
 //
@@ -144,8 +144,8 @@ try {
   assert.deepEqual(dos.map(r => r.estado).sort(), [200, 400], 'un doble «Lanzar» arranca una sola vez');
   const e = await fase('Prueba', 'espera');
   assert.equal(readFileSync(join(proyecto, 'sub', 'hecho.txt'), 'utf8'), 'hecho\n');
-  assert.ok(!existsSync(join(proyecto, 'fuera.txt')), 'lo creado fuera de la carpeta se revirtió');
-  assert.equal(readFileSync(join(proyecto, 'raiz.txt'), 'utf8').trim(), 'raiz', 'lo pisado fuera de la carpeta volvió');
+  // Desde v27.1 lo escrito fuera de la carpeta del contrato no se revierte: se avisa, con la forma de recuperarlo.
+  assert.ok(e.bitacora.some(b => /^aviso:/.test(b) && b.includes('fuera.txt') && b.includes('raiz.txt')), 'lo escrito fuera de la carpeta se avisa');
   assert.deepEqual(e.equipo.map(x => x.id), ['obrero']);
   assert.ok(e.entrega.resumen.includes('cumplida') && e.entrega.archivos.some(a => a.endsWith('hecho.txt')), 'entrega con archivos');
   assert.equal(e.entrega.evidencia, '', 'sin tests: sin evidencia');
@@ -278,11 +278,12 @@ try {
   git('add', '-A'); git('commit', '--allow-empty', '-qm', 'antes del panel');
   nav = await chromium.launch({executablePath: navegador, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
   const pag = await (await nav.newContext({viewport: {width: 1400, height: 900}})).newPage();
+  await pag.addInitScript(() => localStorage.setItem('lince.sistemas-abiertos', '{"*":true}')); // v29: tarjetas de Sistemas desplegadas
   const errores = [];
   pag.on('pageerror', e => errores.push(e.message));
   await pag.goto(URL_);
   await pag.keyboard.press('Escape'); // el asistente de primer uso, si sale
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await pag.waitForSelector('.ag-sis >> text=Corto');
   await pag.click('#agentes button:has-text("Nuevo")');
   await pag.fill('#ag-f-nombre', 'Desde el panel');
@@ -353,7 +354,7 @@ try {
   // Una sola escena: la pestaña aleja la cámara, elegir un sistema viaja hasta él y Esc vuelve al principal.
   const vista = tipo => pag.waitForFunction(x => window.__lince.M.vista.tipo === x && !window.__lince.M.viaje && window.__lince.M.sector === 'orbes', tipo, {timeout: 20000});
   const diag = () => pag.evaluate(() => window.__lince.M.hijos.diagnostico());
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await vista('global');
   await pag.waitForFunction(() => window.__lince.M.hijos.diagnostico().sistemas >= 2);
   if (process.env.CAPTURA) { await dormir(1500); await pag.screenshot({path: join(process.env.CAPTURA, 'global.png')}); }
@@ -377,7 +378,7 @@ try {
 
   // «Crea un agente director llamado agente-beta que haga videos»: propuesto, lanzado, y sus 3 subagentes en órbita.
   await pedir((await api('GET', '/api/sesiones')).json()[0].id, 'crea un agente director llamado agente-beta que haga videos, con sus propios agentes');
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await pag.locator('.ag-sis', {hasText: 'agente-beta'}).locator('button:has-text("Lanzar")').click();
   await pag.click('.lz-hud button:has-text("Saltar todo")', {timeout: 30000});
   await vista('hijo');

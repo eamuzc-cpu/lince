@@ -2,6 +2,5 @@
   "appId": "cl.lince.movil",
   "appName": "Lince",
   "webDir": "www",
-  "android": { "backgroundColor": "#0B0D0E" },
-  "server": { "allowNavigation": ["*.ts.net"] }
+  "android": { "backgroundColor": "#0B0D0E" }
 }

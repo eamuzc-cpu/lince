@@ -35,6 +35,10 @@ pub async fn cielo() -> Response {
     fijo("image/webp", include_bytes!("../assets/espacio/cielo.webp"))
 }
 
+pub async fn cielo_8k() -> Response {
+    fijo("image/webp", include_bytes!("../assets/espacio/cielo-8k.webp"))
+}
+
 pub async fn favicon_svg() -> Response {
     fijo("image/svg+xml", include_bytes!("../assets/favicon.svg"))
 }

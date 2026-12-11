@@ -1,6 +1,7 @@
 //! Pruebas de `apimovil`: que lo que pide el móvil (shell del service worker, manifest y archivos) exista de
 //! verdad en `main.rs`, y que el canje del código entregue la cookie marcada y no se pueda repetir.
 use super::*;
+use crate::remoto::COOKIE;
 use std::path::PathBuf;
 
 /// Patrones de `const REMOTAS` leídos del propio fuente (la constante es privada de `remoto`).
@@ -175,4 +176,35 @@ color = "#7A8CF0"
     assert_eq!(lista[2]["critico"], true);
     assert_eq!(lista[3]["activo"], false);
     assert!(lista.iter().all(|a| !a["color"].as_str().unwrap_or_default().is_empty()));
+}
+
+#[test]
+fn la_csp_de_movil_solo_deja_lo_propio_y_el_importmap_por_su_hash() {
+    // SHA-256("{}") en base64: el contenido exacto del script en línea es lo que se autoriza.
+    let csp = csp_movil("<head><script type=\"importmap\">{}</script></head>");
+    assert!(csp.contains("script-src 'self' 'sha256-RBNvo1WzZ4oRRq0W9+hknpT7T8If536DEMBg9hyq/4o='"), "{csp}");
+    for malo in ["unsafe-inline", "unsafe-eval", "http:", "*"] {
+        assert!(!csp.contains(malo), "la CSP no debe tener «{malo}»: {csp}");
+    }
+    for debe in ["default-src 'none'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"] {
+        assert!(csp.contains(debe), "falta «{debe}»: {csp}");
+    }
+    assert_ne!(csp, csp_movil("<script type=\"importmap\">{\"a\":1}</script>"), "otro importmap, otro hash");
+}
+
+#[test]
+fn la_pagina_real_de_movil_se_sirve_con_csp_y_su_importmap_coincide() {
+    let csp = csp_movil(INDEX_HTML);
+    assert!(csp.contains("'sha256-"), "index.html trae un importmap en línea: {csp}");
+    assert!(!INDEX_HTML.contains(" style=") && !INDEX_HTML.contains("<style"), "index.html no puede traer estilos en línea");
+    assert!(INDEX_HTML.matches("<script").count() == 2, "solo el importmap y el módulo: cualquier otro script en línea lo bloquearía la CSP");
+}
+
+#[test]
+fn base64_de_los_tres_largos_de_resto() {
+    assert_eq!(base64(b""), "");
+    assert_eq!(base64(b"f"), "Zg==");
+    assert_eq!(base64(b"fo"), "Zm8=");
+    assert_eq!(base64(b"foo"), "Zm9v");
+    assert_eq!(base64(b"foobar"), "Zm9vYmFy");
 }

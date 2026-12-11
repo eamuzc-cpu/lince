@@ -9,8 +9,13 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.os.PowerManager
+import android.provider.Settings
 import android.webkit.CookieManager
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.CapConfig
 import com.getcapacitor.JSObject
@@ -25,9 +30,29 @@ import com.getcapacitor.annotation.PermissionCallback
 /** `Capacitor.Plugins.Lince` en la página. */
 @CapacitorPlugin(name = "Lince", permissions = [Permission(alias = "avisos", strings = [Manifest.permission.POST_NOTIFICATIONS])])
 class LincePlugin : Plugin() {
+    private val proximo = AtomicInteger(0)
+
+    /**
+     * Defensa en profundidad: solo la página del PC vinculado usa el puente. Capacitor ya lo inyecta únicamente en el origen de
+     * `server.url` (se quitó `allowNavigation: *.ts.net`, que también lo habilitaba para otros equipos de la tailnet).
+     */
+    private fun deConfianza(call: PluginCall): Boolean {
+        var pagina: String? = null
+        val listo = CountDownLatch(1)
+        activity.runOnUiThread {
+            pagina = bridge.webView.url // WebView solo se toca desde el hilo de la interfaz
+            listo.countDown()
+        }
+        listo.await(1, TimeUnit.SECONDS)
+        if (Enlace.mismoOrigen(pagina, prefs().getString(ConexionActivity.URL_PC, null))) return true
+        call.reject("origen no permitido")
+        return false
+    }
+
     /** Antes de Android 13 las notificaciones no se piden. */
     @PluginMethod
     fun permisoAvisos(call: PluginCall) {
+        if (!deConfianza(call)) return
         if (Build.VERSION.SDK_INT >= 33 && getPermissionState("avisos") != PermissionState.GRANTED) {
             requestPermissionForAlias("avisos", call, "trasPermiso")
         } else {
@@ -43,6 +68,7 @@ class LincePlugin : Plugin() {
     /** Aviso inmediato mientras la app está abierta. */
     @PluginMethod
     fun avisar(call: PluginCall) {
+        if (!deConfianza(call)) return
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("lince", "Lince", NotificationManager.IMPORTANCE_DEFAULT))
         val abrir = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -53,12 +79,13 @@ class LincePlugin : Plugin() {
             .setAutoCancel(true)
             .setContentIntent(PendingIntent.getActivity(context, 0, abrir, PendingIntent.FLAG_IMMUTABLE))
             .build()
-        nm.notify(1, aviso) // sin permiso Android la descarta sin error
+        nm.notify(2000 + proximo.getAndIncrement() % 1000, aviso) // un id por aviso: no se pisan. Sin permiso Android la descarta sin error
         call.resolve()
     }
 
     @PluginMethod
     fun ajustes(call: PluginCall) {
+        if (!deConfianza(call)) return
         activity.startActivity(Intent(activity, ConexionActivity::class.java).putExtra(ConexionActivity.AJUSTES, true))
         call.resolve()
     }
@@ -66,16 +93,78 @@ class LincePlugin : Plugin() {
     /** La página «sin vincular» (dentro de la app) pide empezar el vínculo de nuevo: se olvida el token y se abre el escáner. */
     @PluginMethod
     fun vincular(call: PluginCall) {
-        val o = context.getSharedPreferences(ConexionActivity.PREFS, Context.MODE_PRIVATE).getString(ConexionActivity.URL_PC, null)
+        if (!deConfianza(call)) return
+        val o = prefs().getString(ConexionActivity.URL_PC, null)
         Vinculo.borrar(context, o)
         activity.startActivity(Intent(activity, ConexionActivity::class.java).putExtra(ConexionActivity.VINCULAR, true))
         activity.finish()
         call.resolve()
     }
 
+    /** «Desvincular» desde la página: el PC ya borró este dispositivo; aquí se borra la copia nativa y se para el servicio de avisos. */
+    @PluginMethod
+    fun olvidar(call: PluginCall) {
+        if (!deConfianza(call)) return
+        AvisosService.detener(context)
+        Vinculo.olvidar(context)
+        call.resolve()
+    }
+
+    /**
+     * La página recibió un 401. Puede ser un vínculo revocado, o solo que Android limpió la cookie: con la copia cifrada se
+     * pregunta al PC; si de verdad lo revocó, se olvida todo; si sigue vigente, se vuelve a poner la cookie (la página recarga).
+     */
+    @PluginMethod
+    fun comprobarVinculo(call: PluginCall) {
+        if (!deConfianza(call)) return
+        val o = prefs().getString(ConexionActivity.URL_PC, null)?.let { Enlace.origen(it) }
+        val t = Vinculo.leer(context)
+        val r = JSObject().put("revocado", false).put("restaurado", false)
+        if (o == null || t == null) {
+            call.resolve(r)
+            return
+        }
+        Thread {
+            when (Vinculo.verificar(o, t)) {
+                Vinculo.Estado.REVOCADO -> {
+                    AvisosService.detener(context)
+                    Vinculo.olvidar(context)
+                    r.put("revocado", true)
+                }
+                Vinculo.Estado.VALIDO -> {
+                    Vinculo.poner(o, t)
+                    r.put("restaurado", true)
+                }
+                Vinculo.Estado.SIN_RESPUESTA -> {}
+            }
+            call.resolve(r)
+        }.start()
+    }
+
+    /** ¿Android deja a la app fuera de la optimización de batería? Sin eso, los avisos con la pantalla apagada pueden llegar tarde. */
+    @PluginMethod
+    fun bateria(call: PluginCall) {
+        if (!deConfianza(call)) return
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        call.resolve(JSObject().put("libre", pm.isIgnoringBatteryOptimizations(context.packageName)))
+    }
+
+    /** Abre el diálogo del sistema (con su «Permitir»): lo pide la página una sola vez y explicado. */
+    @PluginMethod
+    fun pedirBateria(call: PluginCall) {
+        if (!deConfianza(call)) return
+        try {
+            activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}")))
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("no se pudo abrir el ajuste de batería")
+        }
+    }
+
     /** El «ahorro de batería» de Android no se ve desde la página: de él depende la vista automática. */
     @PluginMethod
     fun energia(call: PluginCall) {
+        if (!deConfianza(call)) return
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         call.resolve(JSObject().put("ahorro", pm.isPowerSaveMode))
     }
@@ -86,6 +175,7 @@ class LincePlugin : Plugin() {
      */
     @PluginMethod
     fun avisosActivar(call: PluginCall) {
+        if (!deConfianza(call)) return
         prefs()
             .edit()
             .putBoolean(Avisos.PREF_ACTIVO, true)
@@ -100,6 +190,7 @@ class LincePlugin : Plugin() {
 
     @PluginMethod
     fun avisosDesactivar(call: PluginCall) {
+        if (!deConfianza(call)) return
         prefs().edit().putBoolean(Avisos.PREF_ACTIVO, false).putBoolean(Avisos.PREF_VENCIDO, false).apply()
         AvisosService.detener(context)
         call.resolve(estadoAvisos())
@@ -107,6 +198,7 @@ class LincePlugin : Plugin() {
 
     @PluginMethod
     fun avisosEstado(call: PluginCall) {
+        if (!deConfianza(call)) return
         call.resolve(estadoAvisos())
     }
 

@@ -50,7 +50,7 @@ fn generar_aislado_agrega_reglas_y_conserva_las_claves() {
     assert_eq!(v["disableAllHooks"], json!(true));
     assert_eq!(v["enabledPlugins"]["x@y"], json!(false));
     assert_eq!(v["otra"]["n"], json!(5));
-    assert_eq!(v["permissions"]["allow"], json!(["Bash(ls)"]));
+    assert_eq!(v["permissions"]["allow"], json!(["Bash(ls)", "WebSearch", "WebFetch"]), "conserva las allow previas y suma la web");
 
     // Y se suman las reglas de cada carpeta, conservando las deny previas.
     let reglas = deny(&v);
@@ -78,6 +78,7 @@ fn generar_aislado_crea_memoria_y_permissions_si_faltan() {
     assert!(orq.join("memoria").is_dir(), "debe crear <orq>/memoria");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(&generado).unwrap()).unwrap();
     assert_eq!(v["a"], json!(1));
+    assert_eq!(v["permissions"]["allow"], json!(["WebSearch", "WebFetch"]), "la web (solo lectura) no queda pidiendo permiso");
 
     let reglas = deny(&v);
     // Cuatro de las carpetas (Read y Edit por cada una) y seis de shell (Bash y PowerShell por cada patrón).

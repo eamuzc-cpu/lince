@@ -82,12 +82,17 @@ pub async fn asteroides_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/asteroides.js"))
 }
 
-pub async fn cine_js() -> Response {
-    estatico(TIPO_JS, include_str!("../ui/cine.js"))
+
+pub async fn visuales_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/visuales.js"))
 }
 
 pub async fn hijos_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/hijos.js"))
+}
+
+pub async fn sesiones3d_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/sesiones3d.js"))
 }
 
 /// «Borrador gratis, revisión pro» de una pestaña: si está encendido, con qué modelo y cuánto lleva ahorrado.
@@ -342,6 +347,8 @@ pub struct EventosQ {
     sesiones: Option<String>,
     /// Cursor de la conexión anterior cuando es el cliente quien reabre (el navegador usa `Last-Event-ID`).
     desde: Option<String>,
+    /// `vuelta:aid` del último `aviso_movil` que el teléfono recibió: se le reenvía lo que se perdió desconectado.
+    aviso_desde: Option<String>,
 }
 
 /// De una sesión: (sesión, vuelta, evento); None = se atrasó.
@@ -369,6 +376,11 @@ pub async fn eventos(State(est): State<Compartido>, Query(q): Query<EventosQ>, r
         // Un receptor atrasado (`Err`) corta el flujo: al reconectar con el cursor recupera lo perdido.
         let vivo = BroadcastStream::new(sub.rx).map(Result::ok);
         flujos.push(Box::pin(tokio_stream::iter(inicio).map(Some).chain(vivo).map(move |ev| ev.map(|ev| (id.clone(), vuelta, ev)))) as FlujoSesion);
+    }
+    // Después de suscribirse a las sesiones: un aviso que cae justo ahora llega dos veces, y la app descarta el repetido por `aid`.
+    let perdidos = crate::eventos::avisos_desde(q.aviso_desde.as_deref().and_then(crate::eventos::leer_cursor_avisos));
+    if !perdidos.is_empty() {
+        flujos.push(Box::pin(tokio_stream::iter(perdidos).map(|ev| Some((String::new(), 0_u64, ev)))) as FlujoSesion);
     }
     flujos.push(Box::pin(tokio_stream::pending())); // sin sesiones no se cierra (el navegador reintentaría en bucle)
     // Un teléfono conectado no cuenta como «la ventana sigue abierta».
@@ -721,4 +733,56 @@ pub async fn seleccion(State(est): State<Compartido>, Path(id): Path<String>, Js
     let pedido = director::Pedido { texto: mensaje, chat, seleccion: Some(json!(chips)), ..Default::default() };
     director::recibir(&est, &s, pedido, false);
     StatusCode::ACCEPTED
+}
+// ---------- Capturas (v31): la imagen de la larga exposición va a Imágenes\Lince ----------
+
+#[derive(Deserialize)]
+pub struct CapturaQ {
+    nombre: String,
+}
+
+/// Solo `lince-turno-AAAA-MM-DD-HHMM.png` (lo arma la página): nada de rutas ni nombres ajenos.
+fn nombre_captura_valido(n: &str) -> bool {
+    n.strip_prefix("lince-turno-").and_then(|r| r.strip_suffix(".png")).is_some_and(|f| !f.is_empty() && f.len() <= 20 && f.chars().all(|c| c.is_ascii_digit() || c == '-'))
+}
+
+/// Guarda el PNG en `~\Pictures\Lince` sin pisar uno anterior; devuelve la ruta final.
+pub fn guardar_captura_en(dir: &std::path::Path, nombre: &str, png: &[u8]) -> Result<PathBuf, String> {
+    if !nombre_captura_valido(nombre) {
+        return Err("nombre de captura no válido".into());
+    }
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("no es un PNG".into());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+    let base = nombre.trim_end_matches(".png");
+    let ruta = (1..1000).map(|i| dir.join(if i == 1 { nombre.to_string() } else { format!("{base}-{i}.png") })).find(|p| !p.exists()).ok_or("demasiadas capturas con ese nombre")?;
+    std::fs::write(&ruta, png).map_err(|e| format!("no se pudo escribir {}: {e}", ruta.display()))?;
+    Ok(ruta)
+}
+
+pub async fn guardar_captura(State(est): State<Compartido>, Query(q): Query<CapturaQ>, cuerpo: axum::body::Bytes) -> Response {
+    let dir = est.home.join("Pictures").join("Lince");
+    match tokio::task::spawn_blocking(move || guardar_captura_en(&dir, &q.nombre, &cuerpo)).await {
+        Ok(Ok(ruta)) => Json(json!({"ruta": ruta.to_string_lossy()})).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod captura_tests {
+    use super::*;
+    #[test]
+    fn la_captura_solo_acepta_png_con_nombre_propio_y_no_pisa() {
+        let dir = std::env::temp_dir().join(format!("lince-cap-{}", std::process::id()));
+        let png = b"\x89PNG\r\n\x1a\nresto";
+        assert!(guardar_captura_en(&dir, "..\\x.png", png).is_err());
+        assert!(guardar_captura_en(&dir, "lince-turno-2026-12-10-0707.png", b"GIF89a").is_err());
+        let a = guardar_captura_en(&dir, "lince-turno-2026-12-10-0707.png", png).unwrap();
+        let b = guardar_captura_en(&dir, "lince-turno-2026-12-10-0707.png", png).unwrap();
+        assert_ne!(a, b);
+        assert!(b.ends_with("lince-turno-2026-12-10-0707-2.png"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

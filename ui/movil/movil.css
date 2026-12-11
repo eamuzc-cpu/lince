@@ -28,7 +28,7 @@ main{flex:1;min-height:0;position:relative}
 .vista{position:absolute;inset:0;display:flex;flex-direction:column;min-height:0}
 .desliza{display:block;overflow-y:auto;padding:0 12px 20px}
 
-.tabs{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--ret);padding-bottom:env(safe-area-inset-bottom);background:var(--graf)}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);border-top:1px solid var(--ret);padding-bottom:env(safe-area-inset-bottom);background:var(--graf)}
 .tabs button{display:flex;flex-direction:column;align-items:center;gap:2px;min-height:58px;justify-content:center;background:none;border:0;color:var(--mute);font-size:11px}
 .tabs button span{font-size:18px;line-height:1}
 .tabs button[aria-current=page]{color:var(--ambar);box-shadow:inset 0 2px 0 var(--ambar)}
@@ -184,3 +184,26 @@ body.reducir *{animation:none!important}
 .c-etq{pointer-events:none;font:500 11px var(--f-ui,system-ui);color:var(--hueso);background:rgba(11,13,14,.78);border-radius:3px;padding:1px 6px;white-space:nowrap}
 .c-etq.sel{color:var(--obs);background:var(--ambar)}
 .nota-texto{font-size:14px;line-height:1.5}
+
+/* v28: pestaña Agentes (sistemas hijos) */
+.tabs button{position:relative}
+.globo{position:absolute;top:6px;right:calc(50% - 22px);min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--ambar);color:var(--obs);font:600 10px/16px var(--f-mono);text-align:center;font-style:normal}
+.globo[hidden]{display:none}
+.tarjeta-sis{display:flex;flex-direction:column;align-items:stretch;gap:4px;width:100%;margin:0 0 8px;padding:10px 12px;text-align:left;background:var(--graf);border:1px solid var(--ret);border-radius:10px;color:inherit;min-height:44px}
+.tarjeta-sis header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.tarjeta-sis small{color:var(--mute);font:400 11px var(--f-mono)}
+.tarjeta-sis .ultimo{color:var(--mute);font-size:12px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.chip{display:inline-block;padding:2px 8px;border-radius:10px;border:1px solid var(--ret);font:500 11px var(--f-mono);white-space:nowrap}
+.chip.trabajando{border-color:var(--ambar);color:var(--ambar)}
+.chip.aprobacion{background:var(--ambar);border-color:var(--ambar);color:var(--obs)}
+.chip.error{border-color:var(--berm);color:var(--berm)}
+.chip.pausado{color:var(--mute)}
+.hoja .fila{display:flex;align-items:center;gap:10px}
+.hoja .acciones{display:flex;flex-wrap:wrap;gap:8px}
+.hoja textarea{width:100%;background:var(--obs);color:inherit;border:1px solid var(--ret);border-radius:8px;padding:8px;font:inherit}
+.hijos-barra{display:flex;gap:6px;overflow-x:auto;padding:6px 10px;border-top:1px solid var(--ret);background:var(--graf)}
+.hijos-barra[hidden]{display:none}
+.chip-enc{flex:none;min-height:36px;padding:0 12px;border:1px solid var(--ret);border-radius:18px;background:none;color:var(--mute);font-size:13px;white-space:nowrap}
+.chip-enc[aria-pressed=true]{border-color:var(--ambar);color:var(--ambar)}
+.chip-enc[data-e=aprobacion]{border-color:var(--cian)}
+.chip-enc[data-e=error]{border-color:var(--berm)}

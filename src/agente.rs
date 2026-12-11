@@ -375,7 +375,12 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
     let mut args = args;
     privado_si_hay_llave(&mut args, cfg);
     let Some((programa, resto)) = args.split_first() else { return Salida::fallo("comando vacío") };
-    let mut cmd = Command::new(crate::robustez::resolver_programa(programa));
+    // `lince` es este mismo ejecutable (p. ej. `lince --como lince-hermes …` para correr con otro usuario de Windows).
+    let ruta = match (programa.as_str(), std::env::current_exe()) {
+        ("lince", Ok(exe)) => exe,
+        _ => crate::robustez::resolver_programa(programa),
+    };
+    let mut cmd = Command::new(ruta);
     cmd.args(resto)
         .current_dir(&ses.carpeta)
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })

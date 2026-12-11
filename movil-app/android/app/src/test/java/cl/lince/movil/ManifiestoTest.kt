@@ -74,7 +74,7 @@ class ManifiestoTest {
     fun laVersionSubio() {
         val g = File("build.gradle").readText()
         assertTrue(Regex("versionCode\\s+(\\d+)").find(g)!!.groupValues[1].toInt() >= 5)
-        assertTrue(g.contains("versionName \"1.4\""))
+        assertTrue(g.contains("versionName \"1.5\""))
     }
 
     /** Avisos con la app cerrada: sin Firebase hay un foreground service `dataSync` (Android 14+ exige tipo y permiso). */

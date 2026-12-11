@@ -19,6 +19,8 @@ fn err(c: StatusCode, m: impl Into<String>) -> Response {
 pub struct ArchivosQ {
     /// `boveda` (la carpeta por defecto de Lince, sin Lince) o `pestana` (la carpeta de esta pestaña).
     alcance: Option<String>,
+    /// Con `alcance=ruta`: la carpeta raíz que elegiste.
+    ruta: Option<String>,
     /// `1`: incluir los `.md` de terceros (changelogs y docs vendored).
     terceros: Option<u8>,
     /// `1`: volver a leer el disco antes de responder (botón «Refrescar» o un archivo nuevo).
@@ -32,8 +34,8 @@ pub struct ArchivosQ {
 /// La constelación de Archivos: el diseño cerebral completo, desde RAM (o `calentando: true` si aún no hay índice).
 pub async fn archivos(State(est): State<Compartido>, Path(id): Path<String>, Query(q): Query<ArchivosQ>) -> Response {
     let Some(ses) = est.sesion(&id) else { return err(StatusCode::NOT_FOUND, "sesión desconocida") };
-    let pestana = q.alcance.as_deref() == Some("pestana");
-    let raiz = if pestana { ses.carpeta.clone() } else { est.carpeta_defecto.clone() };
+    let pestana = q.alcance.as_deref() != Some("boveda");
+    let raiz = match raiz_de(&est, &ses, q.alcance.as_deref(), q.ruta.as_deref()) { Ok(r) => r, Err(e) => return e };
     let terceros = q.terceros == Some(1);
     if q.refrescar == Some(1) {
         // Un refresco pedido a mano no se conforma con uno que ya iba en marcha (pudo empezar antes del cambio): lo espera.
@@ -155,11 +157,28 @@ pub async fn archivo(State(est): State<Compartido>, Query(q): Query<DocQ>) -> Re
     }
 }
 
+/// La raíz del cerebro: la bóveda, la carpeta de la pestaña o una carpeta que elegiste (`ruta`: debe existir y no ser la raíz de un disco).
+fn raiz_de(est: &crate::Estado, ses: &crate::sesiones::Sesion, alcance: Option<&str>, ruta: Option<&str>) -> Result<std::path::PathBuf, Response> {
+    match alcance {
+        Some("pestana") => Ok(ses.carpeta.clone()),
+        Some("ruta") => {
+            let p = crate::fs::normalizar(std::path::Path::new(ruta.unwrap_or_default().trim())).filter(|p| p.is_dir());
+            let p = p.ok_or_else(|| err(StatusCode::BAD_REQUEST, "esa carpeta no existe"))?;
+            if p.parent().is_none() {
+                return Err(err(StatusCode::BAD_REQUEST, "elige una carpeta, no un disco entero"));
+            }
+            Ok(p)
+        }
+        _ => Ok(est.carpeta_defecto.clone()),
+    }
+}
+
 // ---------- Graphify ----------
 
 #[derive(Deserialize, Default)]
 pub struct GraphifyQ {
     alcance: Option<String>,
+    ruta: Option<String>,
     /// Carpeta del grafo (relativa a la raíz): pide el detalle (nivel 1) de ese grafo.
     grafo: Option<String>,
 }
@@ -167,7 +186,7 @@ pub struct GraphifyQ {
 /// Sin `grafo`: el resumen (nivel 0) de todos los grafos de la bóveda. Con `grafo`: sus comunidades y conceptos (nivel 1).
 pub async fn graphify(State(est): State<Compartido>, Path(id): Path<String>, Query(q): Query<GraphifyQ>) -> Response {
     let Some(ses) = est.sesion(&id) else { return err(StatusCode::NOT_FOUND, "sesión desconocida") };
-    let raiz = if q.alcance.as_deref() == Some("pestana") { ses.carpeta.clone() } else { est.carpeta_defecto.clone() };
+    let raiz = match raiz_de(&est, &ses, q.alcance.as_deref(), q.ruta.as_deref()) { Ok(r) => r, Err(e) => return e };
     let llave = raiz.to_string_lossy().to_lowercase();
     if q.grafo.is_none() {
         let cacheado = est.constelacion.grafos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&llave).filter(|(t, _)| t.elapsed() < constelacion::FRESCO).map(|(_, s)| s.clone());

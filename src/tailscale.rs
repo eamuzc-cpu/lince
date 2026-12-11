@@ -120,6 +120,18 @@ impl Cli {
 
     async fn completar(&self, d: &mut Diagnostico, puerto: u16, actuar: bool) -> Result<(), String> {
         let mut e = self.estado().await?;
+        // Servicio vivo pero sin la app de la bandeja: es ella la que lo conecta. La abrimos y esperamos hasta 20 s.
+        if actuar && matches!(e.backend.as_str(), "NoState" | "Starting" | "") && self.abrir_app() {
+            for _ in 0..10 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                if let Ok(n) = self.estado().await {
+                    e = n;
+                    if !matches!(e.backend.as_str(), "NoState" | "Starting" | "") {
+                        break;
+                    }
+                }
+            }
+        }
         if actuar && e.backend == "Stopped" {
             self.ejecutar(&["up"], 20).await?; // sin flags: no cambia ninguna preferencia
             e = self.estado().await?;
@@ -142,6 +154,12 @@ impl Cli {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Abre `tailscale-ipn.exe` (junto a la CLI). Si ya está abierta no hace nada nuevo. Falso si no existe (p. ej. CLI de prueba).
+    fn abrir_app(&self) -> bool {
+        let app = self.exe.with_file_name("tailscale-ipn.exe");
+        app.is_file() && std::process::Command::new(&app).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().is_ok()
     }
 
     /// Quita lo que puso Lince (y nada más: nunca `serve reset`).

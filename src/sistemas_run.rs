@@ -120,6 +120,21 @@ impl Registro {
         l(&self.vivos).get(id).cloned()
     }
 
+    /// Copia de los datos de un sistema con sus dos banderas vivas: (datos, escribe ahora, en cola).
+    pub fn instantanea(&self, id: &str) -> Option<(Sistema, bool, bool)> {
+        self.uno(id).map(|v| instantanea_de(&v))
+    }
+
+    pub fn instantaneas(&self) -> Vec<(Sistema, bool, bool)> {
+        self.todos().iter().map(|v| instantanea_de(v)).collect()
+    }
+
+}
+
+fn instantanea_de(v: &Vivo) -> (Sistema, bool, bool) {
+    let s = l(&v.datos).clone();
+    let escribe = s.activo() && v.escribe.load(Ordering::Relaxed);
+    (s, escribe, v.esperando.load(Ordering::Relaxed))
 }
 
 /// Avisa a la UI de que algo cambió en los sistemas.
@@ -319,7 +334,8 @@ impl Vivo {
 /// Lo que el Director principal necesita saber para encargar un sistema.
 pub const PROTOCOLO_SISTEMA: &str = "Sistemas hijos: solo si el usuario pide un agente director o un sistema que se encargue de algo, escribe \
 <sistema>{\"nombre\":\"…\",\"objetivo\":\"…\",\"rol\":\"reglas del director hijo\",\"fuera_de_alcance\":\"…\",\"carpeta\":\"relativa o vacía\",\"criterio_exito\":\"…\",\"escribe\":false}</sistema> \
-(JSON; opcionales: modelo (id del catálogo que pueda dirigir), permanente, presupuesto {turnos,tokens,minutos}, donde turnos = rondas del director hijo). El sistema queda propuesto: el usuario lo lanza. No mandes además órdenes sobre ese encargo.";
+(JSON; opcionales: modelo (id del catálogo que pueda dirigir), permanente, presupuesto {turnos,tokens,minutos}, donde turnos = rondas del director hijo, \
+mcp [nombres de MCP registrados en Lince] si su equipo necesita esas herramientas, cada_horas si debe relanzarse solo, p. ej. 168 = semanal; auto_aprobar:true si es programado, no escribe y su entrega es solo un resumen, como una rutina diaria que publica por MCP). El sistema queda propuesto: el usuario lo lanza. No mandes además órdenes sobre ese encargo.";
 
 /// Si un sistema se apaga a mitad de una orden, igual se revierte lo que escribió fuera de su carpeta y se cierra su
 /// checkpoint (los procesos ya murieron: esto se suelta después de ellos).
@@ -372,14 +388,67 @@ fn armar_importado(est: &Estado, lista: &[crate::importar::Importable], p: &crat
     }) {
         return Err(format!("«{}» ya está importado", imp.nombre));
     }
-    let mcp_definidos = std::fs::read_dir(est.orq.join("mcp"))
+    let mcp_definidos = mcp_definidos(est);
+    let p = crate::importados::Pedido { mcp_definidos, nombre: p.nombre.clone(), modelo: p.modelo.clone(), carpeta: p.carpeta.clone(), titulo: p.titulo.clone(), sesion: String::new(), escribe: p.escribe };
+    crate::importados::armar(&est.config_fresca(), imp, lista, &p, base, &est.protegidas())
+}
+
+/// ¿Le toca lanzarse solo? Únicamente si ya cerró su misión: lo propuesto, en espera o pausado espera por ti.
+pub fn toca_programado(s: &Sistema, ahora: u64) -> bool {
+    s.cada_horas > 0 && s.importado.is_none() && s.proxima <= ahora && matches!(s.fase, Fase::Cumplido | Fase::Rechazado | Fase::Archivado)
+}
+
+/// Cada 5 minutos relanza los sistemas programados a los que les toca. Si no puede (otros 3 trabajando, carpeta ocupada),
+/// lo reintenta en una hora y lo anota en su bitácora.
+pub fn iniciar_programados(est: Compartido) {
+    tokio::spawn(async move {
+        let mut cada = tokio::time::interval(std::time::Duration::from_secs(300));
+        loop {
+            cada.tick().await;
+            let ahora = crate::memoria::unix_secs();
+            let tocan: Vec<String> = est.sistemas.todos().iter().filter(|v| toca_programado(&l(&v.datos), ahora)).map(|v| l(&v.datos).id.clone()).collect();
+            for id in tocan {
+                let r = lanzar(&est, &id, &Opciones::default()).await;
+                let Some(vivo) = est.sistemas.uno(&id) else { continue };
+                if let Err(NoLanza::Error(e) | NoLanza::Confirmar { motivo: e, .. }) = r {
+                    l(&vivo.datos).proxima = ahora + 3600;
+                    vivo.apuntar(format!("informe programado aplazado 1 h: {e}"));
+                } else {
+                    vivo.apuntar("nueva ronda programada: sigue el mismo sistema".into());
+                }
+                vivo.guardar();
+                avisar_ui(&est);
+            }
+        }
+    });
+}
+
+/// Los MCP que registraste en `mcp/` (uno por archivo `<nombre>.json`).
+pub fn mcp_definidos(est: &Estado) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(est.orq.join("mcp"))
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(str::to_string))
+        .filter(|m| crate::mcp::nombre_valido(m))
         .collect();
-    let p = crate::importados::Pedido { mcp_definidos, nombre: p.nombre.clone(), modelo: p.modelo.clone(), carpeta: p.carpeta.clone(), titulo: p.titulo.clone(), sesion: String::new(), escribe: p.escribe };
-    crate::importados::armar(&est.config_fresca(), imp, lista, &p, base, &est.protegidas())
+    v.sort();
+    v
+}
+
+/// Cada MCP pedido tiene que estar registrado en `mcp/`: un sistema no recibe uno que no hayas puesto tú.
+fn mcp_validos(est: &Estado, pedidos: &[String]) -> Result<Vec<String>, String> {
+    let hay = mcp_definidos(est);
+    let mut out: Vec<String> = vec![];
+    for m in pedidos.iter().map(|m| m.trim()).filter(|m| !m.is_empty()) {
+        if !hay.iter().any(|h| h == m) {
+            return Err(format!("el MCP «{m}» no está registrado en Lince (hay: {})", if hay.is_empty() { "ninguno".into() } else { hay.join(", ") }));
+        }
+        if !out.iter().any(|o| o == m) {
+            out.push(m.to_string());
+        }
+    }
+    Ok(out)
 }
 
 /// Una propuesta aceptada queda esperando tu «Lanzar»: nada se ejecuta solo.
@@ -388,6 +457,7 @@ pub fn proponer(est: &Estado, origen: &Arc<Sesion>, texto: &str) -> Result<(Sist
         Some(p) => (armar_importado(est, &crate::importar::detectar(&est.home), &p, &origen.carpeta)?, vec![]),
         None => {
             let (mut s, avisos) = sistemas::validar(texto, &est.config_fresca(), &origen.carpeta, &est.protegidas())?;
+            s.mcp = mcp_validos(est, &s.mcp)?;
             s.en_carpeta = crate::importados::de_medios(&s.contrato.carpeta);
             (s, avisos)
         }
@@ -424,7 +494,8 @@ fn mensaje_inicial(s: &Sistema, cfg: &Config) -> String {
     } else {
         let equipo: Vec<&str> = s.equipo.iter().map(|e| e.id.as_str()).collect();
         format!(
-            "Reanuda la misión. Tu equipo: {}. Archivos que el sistema ya cambió: {}. Continúa desde ahí; cuando esté cumplida, responde con el resumen y la verificación, sin más órdenes.",
+            "{} la misión. Tu equipo: {}. Archivos que el sistema ya cambió: {}. Continúa desde ahí; cuando esté cumplida, responde con el resumen y la verificación, sin más órdenes.",
+            if s.turnos == 0 { "Empieza de nuevo" } else { "Reanuda" },
             equipo.join(", "),
             if s.archivos.is_empty() { "ninguno".to_string() } else { s.archivos.join(", ") }
         )
@@ -448,6 +519,8 @@ pub struct Opciones {
     tarea: String,
     /// Respaldo de definición a deshacer.
     respaldo: String,
+    /// «Archivar entrega»: carpeta destino (vacía = `<carpeta por defecto>\Entregas`).
+    carpeta: String,
 }
 
 pub enum NoLanza {
@@ -636,8 +709,31 @@ pub async fn lanzar(est: &Compartido, id: &str, o: &Opciones) -> Result<Vec<Stri
     {
         t.abort(); // ya estaba en cola: esta decisión la sustituye
     }
-    if !matches!(s.fase, Fase::Propuesto | Fase::Pausado | Fase::Interrumpido | Fase::Apagado | Fase::Error | Fase::Listo) {
+    if !matches!(s.fase, Fase::Propuesto | Fase::Pausado | Fase::Interrumpido | Fase::Apagado | Fase::Error | Fase::Listo | Fase::Cumplido | Fase::Rechazado | Fase::Archivado) {
         return Err("ese sistema no se puede lanzar en su estado actual".into());
+    }
+    // Uno que ya cerró su misión vuelve a empezar: mismo contrato y equipo, cuentas y fotos desde cero.
+    if matches!(s.fase, Fase::Cumplido | Fase::Rechazado | Fase::Archivado) {
+        if !s.worktree.is_empty() || s.abierto.is_some() {
+            return Err("tiene cambios sin cerrar: revísalos o revierte antes de relanzarlo".into());
+        }
+        {
+            let mut d = l(&vivo.datos);
+            (d.turnos, d.tokens, d.activo_ms) = (0, 0, 0);
+            d.base.clear();
+            d.checkpoints.clear();
+            d.archivos.clear();
+            d.entrega = None;
+            d.ordenes_sub.clear();
+            d.huellas.clear();
+            d.detenidos.clear();
+            s = d.clone();
+        }
+        vivo.apuntar("relanzado: misión desde cero".into());
+        vivo.guardar();
+    }
+    if s.cada_horas > 0 && matches!(s.fase, Fase::Propuesto | Fase::Cumplido | Fase::Rechazado | Fase::Archivado) {
+        l(&vivo.datos).proxima = crate::memoria::unix_secs() + u64::from(s.cada_horas) * 3600;
     }
     // Un importado nace y queda esperando tareas: no gasta nada hasta que le pidas algo.
     if s.importado.is_some() && s.tarea.is_empty() {
@@ -839,8 +935,21 @@ async fn terminar(est: &Compartido, vivo: &Arc<Vivo>) {
             medir(&mut s, None);
         }
     }
+    let auto = {
+        let s = l(&vivo.datos);
+        s.fase == Fase::Espera && s.auto_aprobar && s.cada_horas > 0 && s.archivos.is_empty() && s.worktree.is_empty()
+    };
     *l(&vivo.sesion) = None;
     vivo.guardar();
+    if auto {
+        let id = l(&vivo.datos).id.clone();
+        let motivo = match decidir_con(est, &id, true, false, Some("aprobada sola (ronda programada)")).await {
+            Ok(_) => "ronda programada: aprobada y guardada en su historial".to_string(),
+            Err(e) => format!("no se pudo aprobar sola: {e}"),
+        };
+        l(&vivo.datos).motivo = motivo;
+        vivo.guardar();
+    }
     reportar(est, vivo);
     avisar_ui(est);
 }
@@ -860,6 +969,8 @@ fn reportar(est: &Estado, vivo: &Arc<Vivo>) {
     let (tipo, titulo) = match s.fase {
         Fase::Listo => ("termino", "Un sistema respondió"),
         Fase::Error => ("fallo", "Un sistema falló"),
+        // En pausa (por ejemplo, presupuesto agotado) también necesita al usuario, pero no es una entrega.
+        Fase::Pausado => ("aprobacion", "Un sistema quedó en pausa"),
         _ => ("aprobacion", "Un sistema espera tu decisión"),
     };
     origen.avisar_movil(tipo, titulo, &s.nombre);
@@ -1007,9 +1118,113 @@ pub async fn revertir(est: &Estado, id: &str) -> Result<Vec<String>, String> {
 
 /// La puerta de entrega: solo tú la abres.
 pub async fn decidir(est: &Estado, id: &str, aprobar: bool, deshacer: bool) -> Result<Vec<String>, String> {
+    decidir_con(est, id, aprobar, deshacer, aprobar.then_some("aprobada")).await
+}
+
+/// Historial de entregas: un .md por entrega aprobada o archivada en `memoria/entregas/<id>/`. Solo crece: no se borra
+/// al archivar, relanzar ni eliminar el sistema.
+fn carpeta_historial(est: &Estado, id: &str) -> PathBuf {
+    est.orq.join("memoria").join("entregas").join(id)
+}
+
+pub fn md_entrega(s: &Sistema, decision: &str, cuando: u64) -> String {
+    let e = s.entrega.clone().unwrap_or_default();
+    let mut t = format!("---\nsistema: {}\nfecha: {}\nsegundos: {cuando}\ndecision: {decision}\n---\n\n{}\n", s.nombre, crate::memoria::fecha(cuando), e.resumen.trim());
+    if !e.archivos.is_empty() {
+        t += &format!("\n## Archivos cambiados\n{}\n", e.archivos.iter().map(|a| format!("- `{a}`")).collect::<Vec<_>>().join("\n"));
+    }
+    if !e.evidencia.trim().is_empty() {
+        t += &format!("\n## Tests\n```\n{}\n```\n", e.evidencia.trim());
+    }
+    t
+}
+
+fn escribir_entrega(dir: &std::path::Path, s: &Sistema, decision: &str) -> Result<PathBuf, String> {
+    let ahora = crate::memoria::unix_secs();
+    std::fs::create_dir_all(dir).map_err(|e| format!("no se pudo crear {}: {e}", dir.display()))?;
+    let p = dir.join(format!("{}-{ahora}.md", crate::memoria::fecha(ahora)));
+    std::fs::write(&p, md_entrega(s, decision, ahora)).map_err(|e| format!("no se pudo guardar {}: {e}", p.display()))?;
+    Ok(p)
+}
+
+/// Carpeta donde se archivan las entregas: una que exista, que no sea un disco entero ni la carpeta de Lince.
+pub fn carpeta_archivo(est: &Estado, pedida: &str) -> Result<PathBuf, String> {
+    let p = if pedida.trim().is_empty() {
+        let d = est.carpeta_defecto.join("Entregas");
+        std::fs::create_dir_all(&d).map_err(|e| format!("no se pudo crear {}: {e}", d.display()))?;
+        d
+    } else {
+        PathBuf::from(pedida.trim())
+    };
+    let real = std::fs::canonicalize(&p).map_err(|_| "esa carpeta no existe".to_string())?;
+    if !real.is_dir() {
+        return Err("esa carpeta no existe".into());
+    }
+    if real.parent().is_none() {
+        return Err("elige una carpeta, no un disco entero".into());
+    }
+    if std::fs::canonicalize(&est.orq).is_ok_and(|o| real.starts_with(o)) {
+        return Err("no se archiva dentro de la carpeta de Lince".into());
+    }
+    Ok(real)
+}
+
+/// Nombre de carpeta seguro para un sistema.
+fn nombre_carpeta(n: &str) -> String {
+    let t: String = n.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '-' }).collect();
+    let t = t.trim().trim_matches('.').to_string();
+    if t.is_empty() { "sistema".into() } else { t }
+}
+
+/// «Archivar»: copia la entrega a la carpeta elegida (una subcarpeta por sistema), la guarda en el historial y la da por
+/// decidida. No sirve para entregas que cambian archivos: esas se aprueban (integran) o se rechazan.
+pub async fn archivar_entrega(est: &Estado, id: &str, carpeta: &str) -> Result<Vec<String>, String> {
+    let vivo = est.sistemas.uno(id).ok_or("sistema desconocido")?;
+    let s = l(&vivo.datos).clone();
+    if s.fase != Fase::Espera {
+        return Err("ese sistema no tiene una entrega pendiente".into());
+    }
+    if !s.worktree.is_empty() {
+        return Err("esta entrega cambia archivos: apruébala o recházala".into());
+    }
+    let destino = carpeta_archivo(est, carpeta)?.join(nombre_carpeta(&s.nombre));
+    let p = escribir_entrega(&destino, &s, "archivada")?;
+    let mut a = decidir_con(est, id, true, false, Some("archivada")).await?;
+    l(&vivo.datos).motivo = format!("entrega archivada en {}", p.display());
+    vivo.guardar();
+    avisar_ui(est);
+    a.push(format!("Entrega archivada en {}", p.display()));
+    Ok(a)
+}
+
+/// Las entregas guardadas de un sistema, de la más nueva a la más vieja (máx. 50).
+pub async fn entregas(State(est): State<Compartido>, Path(id): Path<String>) -> Response {
+    if !crate::sistemas::id_valido(&id) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let mut v: Vec<(String, String)> = std::fs::read_dir(carpeta_historial(&est, &id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.ends_with(".md").then(|| (n, std::fs::read_to_string(e.path()).unwrap_or_default()))
+        })
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    v.truncate(50);
+    let lista: Vec<Value> = v.into_iter().map(|(archivo, texto)| json!({"archivo": archivo, "texto": texto})).collect();
+    Json(json!({"entregas": lista})).into_response()
+}
+
+async fn decidir_con(est: &Estado, id: &str, aprobar: bool, deshacer: bool, historial: Option<&str>) -> Result<Vec<String>, String> {
     let vivo = est.sistemas.uno(id).ok_or("sistema desconocido")?;
     if l(&vivo.datos).fase != Fase::Espera {
         return Err("ese sistema no tiene una entrega pendiente".into());
+    }
+    if let Some(d) = historial {
+        let s = l(&vivo.datos).clone();
+        escribir_entrega(&carpeta_historial(est, id), &s, d)?; // antes de decidir: si no se puede guardar, no se pierde
     }
     let copia = l(&vivo.datos).worktree.clone();
     let mut deshacible = false;
@@ -1205,12 +1420,14 @@ pub fn para_el_director(est: &Estado) -> String {
             largo <= 2000
         })
         .collect();
+    let mcp = mcp_definidos(est);
+    let mcp = if mcp.is_empty() { String::new() } else { format!("\nMCP registrados (para el campo «mcp» de un sistema): {}\n", mcp.join(", ")) };
     let importar = if instalados.is_empty() {
-        String::new()
+        mcp
     } else {
         format!(
             "\nAgentes que el usuario YA tiene instalados:\n{}\nSi te piden un sistema y uno de estos sirve para lo mismo, impórtalo en vez de inventar un equipo: \
-             <sistema>{{\"importar\":\"nombre\",\"carpeta\":\"…\"}}</sistema>. Inventa solo si ninguno sirve, y dilo.\n",
+             <sistema>{{\"importar\":\"nombre\",\"carpeta\":\"…\"}}</sistema>. Inventa solo si ninguno sirve, y dilo.\n{mcp}",
             instalados.join("\n")
         )
     };
@@ -1220,7 +1437,7 @@ pub fn para_el_director(est: &Estado) -> String {
     format!(
         "{importar}\nTienes potestad sobre estos sistemas hijos:\n{}\n\
          - A uno [importado] le encargas trabajo con <orden para=\"nombre\">…</orden> (responde en cuanto termine).\n\
-         - Reconforma cualquiera con <editar_sistema nombre=\"…\">{{\"agregar\":[{{\"nombre\":\"…\",\"modelo\":\"…\",\"rol\":\"…\"}}],\"quitar\":[\"id\"],\"modelos\":{{\"id|director\":\"modelo\"}},\"rol\":\"…\",\"objetivo\":\"…\",\"presupuesto\":{{\"turnos\":30}},\"accion\":\"pausar|reanudar|apagar\"}}</editar_sistema> (solo lo que cambies).\n\
+         - Reconforma cualquiera con <editar_sistema nombre=\"…\">{{\"agregar\":[{{\"nombre\":\"…\",\"modelo\":\"…\",\"rol\":\"…\"}}],\"quitar\":[\"id\"],\"modelos\":{{\"id|director\":\"modelo\"}},\"rol\":\"…\",\"objetivo\":\"…\",\"presupuesto\":{{\"turnos\":30}},\"usar_mcp\":[\"mcp\"],\"permanente\":true,\"cada_horas\":168,\"auto_aprobar\":true,\"accion\":\"pausar|reanudar|apagar\"}}</editar_sistema> (solo lo que cambies).\n\
          - En un importado puedes reescribir la definición de un agente con <editar_definicion sistema=\"…\" agente=\"…\" nota=\"qué cambia y por qué\">texto completo nuevo</editar_definicion> (queda copia, versión y «Deshacer»).\n\
          - Mejora continua: tras cada entrega revisa qué salió mal (rechazos, hallazgos del revisor, reintentos, gasto) y corrige. Anota lecciones con <leccion sistema=\"…\">una línea</leccion> (se inyectan en sus próximas tareas); si crecen, pódalas con <lecciones sistema=\"…\">texto completo</lecciones>. Nunca toques permisos, seguridad ni llaves, ni quites puertas o revisores.\n",
         filas.join("\n")
@@ -1233,9 +1450,22 @@ pub async fn editar(est: &Compartido, id: &str, texto: &str, quien: &str) -> Res
     let edicion: crate::editar_sistema::Edicion = serde_json::from_str(sistemas::json_de(texto)).map_err(|e| format!("edición no válida: {e}"))?;
     let principal = est.config_fresca();
     let mut s = l(&vivo.datos).clone();
-    let cambios = crate::editar_sistema::aplicar(&principal, &mut s, &edicion)?;
+    let mcp = match &edicion.usar_mcp {
+        Some(_) if s.importado.is_some() => return Err("un sistema importado usa los MCP de su agente: cámbialos por subagente".into()),
+        Some(pedidos) => Some(mcp_validos(est, pedidos)?),
+        None => None,
+    };
+    let mut cambios = crate::editar_sistema::aplicar(&principal, &mut s, &edicion)?;
+    if let Some(m) = mcp.filter(|m| *m != s.mcp) {
+        cambios.push(if m.is_empty() { "sus subagentes se quedan sin MCP".into() } else { format!("sus subagentes usan MCP: {}", m.join(", ")) });
+        s.mcp = m;
+    }
     {
         let mut d = l(&vivo.datos);
+        d.mcp = s.mcp;
+        d.permanente = s.permanente;
+        d.auto_aprobar = s.auto_aprobar;
+        (d.cada_horas, d.proxima) = (s.cada_horas, s.proxima);
         d.modelo = s.modelo;
         d.rol = s.rol;
         d.contrato = s.contrato;
@@ -1404,7 +1634,7 @@ pub async fn editar_http(State(est): State<Compartido>, Path(id): Path<String>, 
     respuesta(editar(&est, &id, &cuerpo, "tú").await.map(|a| json!({"avisos": a})))
 }
 
-// ---------- HTTP (solo desde el PC: nada de esto está en `remoto::REMOTAS`) ----------
+// ---------- HTTP (solo desde el PC: `/api/sistemas/*` no está en `remoto::REMOTAS`; el teléfono usa `movil_sistemas`) ----------
 
 fn respuesta(r: Result<Value, String>) -> Response {
     match r {
@@ -1431,7 +1661,7 @@ pub async fn listar(State(est): State<Compartido>) -> Json<Value> {
         })
         .collect();
     let modelos: Vec<Value> = cfg.modelos.iter().map(|m| json!({"id": m.id, "nombre": m.nombre, "puede_dirigir": m.puede_dirigir, "costo": m.costo})).collect();
-    Json(json!({"sistemas": lista, "modelos": modelos, "max_activos": MAX_ACTIVOS, "max_ordenes": sistemas::MAX_ORDENES_SUB}))
+    Json(json!({"sistemas": lista, "modelos": modelos, "mcp": mcp_definidos(&est), "max_activos": MAX_ACTIVOS, "max_ordenes": sistemas::MAX_ORDENES_SUB}))
 }
 
 #[derive(Deserialize)]
@@ -1472,6 +1702,21 @@ pub async fn accion(State(est): State<Compartido>, Path((id, accion)): Path<(Str
         "apagar" => apagar(&est, &id).map(vacio),
         "aprobar" => decidir(&est, &id, true, false).await.map(avisos),
         "rechazar" => decidir(&est, &id, false, o.revertir).await.map(avisos),
+        // Rechazar y que vuelva a intentarlo: otra ronda del mismo sistema, con tu nota si la dejaste.
+        "otra-ronda" => match decidir(&est, &id, false, o.revertir).await {
+            Ok(mut a) => match lanzar(&est, &id, &o).await {
+                Ok(b) => {
+                    a.extend(b);
+                    Ok(avisos(a))
+                }
+                Err(NoLanza::Error(e) | NoLanza::Confirmar { motivo: e, .. }) => {
+                    a.push(format!("Rechazada, pero la nueva ronda no arrancó: {e}"));
+                    Ok(avisos(a))
+                }
+            },
+            Err(e) => Err(e),
+        },
+        "archivar-entrega" => archivar_entrega(&est, &id, &o.carpeta).await.map(avisos),
         "revertir" => revertir(&est, &id).await.map(avisos),
         "archivar" => archivar(&est, &id).map(vacio),
         _ => Err("acción desconocida".into()),

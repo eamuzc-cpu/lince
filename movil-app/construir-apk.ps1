@@ -24,28 +24,75 @@ if (-not (Test-Path node_modules)) { npm ci; if ($LASTEXITCODE) { throw 'npm ci 
 npx cap sync android
 if ($LASTEXITCODE) { throw 'cap sync fallo' }
 
+# Si existe este archivo, el APK se compila y firma con la clave de release; si no, se sigue con la clave debug.
+$keystoreProps = Join-Path $env:USERPROFILE '.lince-movil\keystore.properties'
+$firmaRelease = Test-Path $keystoreProps
+
+if (-not $firmaRelease) {
+    @(
+        "AVISO: no existe $keystoreProps; se usa la clave DEBUG de Android (solo para pruebas).",
+        '  Para firmar con tu propia clave, crea el keystore UNA vez (ejemplo; este script NO lo ejecuta):',
+        "    keytool -genkeypair -v -keystore `"$env:USERPROFILE\.lince-movil\lince-release.jks`" -alias lince -keyalg RSA -keysize 2048 -validity 10000",
+        "  y escribe $keystoreProps con: storeFile, storePassword, keyAlias, keyPassword.",
+        '  Ojo: cambiar de firma obliga a desinstalar la APK anterior del teléfono, y dist\huella.txt debe salir de la clave',
+        '  que firma el APK (con la clave debug sale de %USERPROFILE%\.android\debug.keystore).'
+    ) | ForEach-Object { Write-Host $_ -ForegroundColor Yellow }
+}
+
 Push-Location android
 try {
     $props = @(); if ($Dns) { $props += "-PdnsPc=$Dns" }
-    & .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --console=plain @props
+    if ($firmaRelease) {
+        & .\gradlew.bat :app:assembleRelease --console=plain @props
+    } else {
+        & .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug --console=plain @props
+    }
     if ($LASTEXITCODE) { throw 'Gradle fallo' }
 }
 finally { Pop-Location }
 
 New-Item -ItemType Directory -Force dist | Out-Null
-Copy-Item android\app\build\outputs\apk\debug\app-debug.apk dist\lince-movil.apk -Force -ErrorAction Stop
 
-# Huella del certificado de depuración (el que firma el APK): pública, sin secretos. Se exporta el certificado y se calcula
-# el SHA-256 con .NET (la salida de `keytool -list -v` falla con algunos idiomas de Windows).
-$keytool = "$env:JAVA_HOME\bin\keytool.exe"
-$almacen = Join-Path $env:USERPROFILE '.android\debug.keystore'
-if (Test-Path $almacen) {
-    $cer = Join-Path $env:TEMP "lince-debug-$PID.cer"
-    & $keytool -exportcert -keystore $almacen -alias androiddebugkey -storepass android -file $cer 2>$null | Out-Null
-    if (Test-Path $cer) {
-        $huella = ([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($cer)) | ForEach-Object { $_.ToString('X2') }) -join ':'
-        Remove-Item $cer -Force
-        Set-Content -Path dist\huella.txt -Value $huella -Encoding ascii
-        Write-Output "Huella: $huella"
+if ($firmaRelease) {
+    Copy-Item android\app\build\outputs\apk\release\app-release.apk dist\lince-movil.apk -Force -ErrorAction Stop
+
+    # Huella de la clave que firmó: se lee del propio APK con apksigner (no hace falta la contraseña).
+    $huella = $null
+    $apksigner = Get-ChildItem "$env:ANDROID_HOME\build-tools" -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending |
+        ForEach-Object { Join-Path $_.FullName 'apksigner.bat' } |
+        Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($apksigner) {
+        $salida = (& $apksigner verify --print-certs dist\lince-movil.apk 2>$null) -join "`n"
+        $m = [regex]::Match($salida, 'SHA-256 digest:\s*([0-9a-fA-F:]+)')
+        if ($m.Success) {
+            $huella = [regex]::Replace($m.Groups[1].Value.Replace(':', '').ToUpperInvariant(), '(.{2})(?=.)', '$1:')
+        }
     }
-}Write-Output "APK: $PSScriptRoot\dist\lince-movil.apk (PC en el manifiesto: $(if ($Dns) { $Dns } else { 'ninguno' }))"
+    if ($huella) {
+        Set-Content -Path dist\huella.txt -Value $huella -Encoding ascii
+        Write-Output "Huella (clave release): $huella"
+    } else {
+        if (Test-Path dist\huella.txt) { Remove-Item dist\huella.txt -Force }
+        Write-Warning 'No pude leer la huella del APK release; genera dist\huella.txt desde la clave usada: apksigner verify --print-certs dist\lince-movil.apk'
+    }
+} else {
+    Copy-Item android\app\build\outputs\apk\debug\app-debug.apk dist\lince-movil.apk -Force -ErrorAction Stop
+
+    # Huella del certificado de depuración (el que firma el APK): pública, sin secretos. Se exporta el certificado y se calcula
+    # el SHA-256 con .NET (la salida de `keytool -list -v` falla con algunos idiomas de Windows).
+    $keytool = "$env:JAVA_HOME\bin\keytool.exe"
+    $almacen = Join-Path $env:USERPROFILE '.android\debug.keystore'
+    if (Test-Path $almacen) {
+        $cer = Join-Path $env:TEMP "lince-debug-$PID.cer"
+        & $keytool -exportcert -keystore $almacen -alias androiddebugkey -storepass android -file $cer 2>$null | Out-Null
+        if (Test-Path $cer) {
+            $huella = ([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($cer)) | ForEach-Object { $_.ToString('X2') }) -join ':'
+            Remove-Item $cer -Force
+            Set-Content -Path dist\huella.txt -Value $huella -Encoding ascii
+            Write-Output "Huella: $huella"
+        }
+    }
+}
+
+Write-Output "APK: $PSScriptRoot\dist\lince-movil.apk (PC en el manifiesto: $(if ($Dns) { $Dns } else { 'ninguno' }), firma: $(if ($firmaRelease) { 'release' } else { 'debug' }))"

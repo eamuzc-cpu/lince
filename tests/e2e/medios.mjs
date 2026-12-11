@@ -1,4 +1,4 @@
-// E2E v26-8 con CLIs FALSAS (no gasta cuota ni GPU): importar un agente de medios desde su flujo real, chequeo previo,
+﻿// E2E v26-8 con CLIs FALSAS (no gasta cuota ni GPU): importar un agente de medios desde su flujo real, chequeo previo,
 // lanzar sobre una carpeta con miles de binarios sin colgarse, tarea con checkpoints de texto, métricas y lecciones.
 //
 //   node tests/e2e/medios.mjs     Variables: LINCE_EXE, CAPTURA (carpeta para la captura)
@@ -157,11 +157,12 @@ try {
 
   nav = await chromium.launch({executablePath: navegador, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
   const pag = await (await nav.newContext({viewport: {width: 1400, height: 900}})).newPage();
+  await pag.addInitScript(() => localStorage.setItem('lince.sistemas-abiertos', '{"*":true}')); // v29: tarjetas de Sistemas desplegadas
   const errores = [];
   pag.on('pageerror', e => errores.push(e.message));
   await pag.goto(URL_);
   await pag.keyboard.press('Escape');
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await pag.waitForSelector('.ag-cheq li', {timeout: 30000}).catch(() => {});
   await pag.locator('summary:has-text("Versiones y métricas")').click();
   await dormir(2000);

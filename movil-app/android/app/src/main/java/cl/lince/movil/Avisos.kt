@@ -28,7 +28,67 @@ object Avisos {
         }
     }
 
-    data class Evento(val tipo: String, val titulo: String, val cuerpo: String, val ts: Long, val sesion: String?)
+    /** El último aviso visto (`vuelta:aid`, numerados por el PC): se le pide al PC con `?aviso_desde=` para recuperar lo perdido sin conexión. */
+    const val PREF_CURSOR = "avisos_cursor"
+
+    /** `aid` y `vuelta` los pone el PC: se compara por número, nunca por la hora del teléfono (que puede ir desfasada). */
+    data class Evento(val tipo: String, val titulo: String, val cuerpo: String, val ts: Long, val sesion: String?, val vuelta: Long = 0, val aid: Long = 0)
+
+    data class Cursor(val vuelta: Long, val aid: Long) {
+        override fun toString() = "$vuelta:$aid"
+
+        companion object {
+            fun leer(texto: String?): Cursor? {
+                val p = texto?.split(':') ?: return null
+                if (p.size != 2) return null
+                return Cursor(p[0].toLongOrNull() ?: return null, p[1].toLongOrNull() ?: return null)
+            }
+        }
+    }
+
+    /**
+     * Qué avisos ya se vieron. Un número que sube es nuevo; uno de los últimos [VENTANA] que no se vio también (dos sesiones del PC
+     * pueden entregar sus avisos en otro orden que el de su número); lo más viejo, o ya visto, no. Si el PC se reinició (otra
+     * `vuelta`) los números empiezan de cero. El cursor avanza aunque el interruptor del tipo esté apagado: no se reenvía.
+     */
+    class Memoria(inicial: Cursor?) {
+        private var vuelta = inicial?.vuelta ?: 0L
+        private var tope = inicial?.aid ?: 0L
+        private val recientes = ArrayDeque<Long>().apply { if (inicial != null && inicial.aid > 0) addLast(inicial.aid) }
+
+        val cursor: Cursor? get() = if (vuelta == 0L) null else Cursor(vuelta, tope)
+
+        fun nuevo(e: Evento): Boolean {
+            if (e.aid <= 0) return false // el PC siempre los numera: sin número no se sabe si ya se vio
+            if (e.vuelta != vuelta) {
+                vuelta = e.vuelta
+                tope = 0
+                recientes.clear()
+            }
+            if (e.aid in recientes) return false
+            val esNuevo = e.aid > tope - VENTANA
+            recientes.addLast(e.aid)
+            while (recientes.size > 64) recientes.removeFirst()
+            if (e.aid > tope) tope = e.aid
+            return esNuevo
+        }
+
+        private companion object {
+            const val VENTANA = 20
+        }
+    }
+
+    enum class Respuesta { ABIERTO, REVOCADO, REINTENTAR }
+
+    /**
+     * Solo un 401 es «revocado» (o el token caducó). El 403 (host o ruta) y el 503 («acceso móvil apagado» en el PC) NO lo son:
+     * si lo fueran, apagar el acceso un rato dejaría los avisos apagados en silencio para siempre.
+     */
+    fun clasificar(codigo: Int): Respuesta = when (codigo) {
+        200 -> Respuesta.ABIERTO
+        401 -> Respuesta.REVOCADO
+        else -> Respuesta.REINTENTAR
+    }
 
     /**
      * Corta el flujo SSE en eventos como lo haría un `EventSource`: acumula las líneas `data:` y devuelve el cuerpo
@@ -82,12 +142,12 @@ object Avisos {
             is Double -> v.toLong()
             else -> 0L
         }
-        return Evento(tipo, titulo, cuerpo, ts, (o["sesion"] as? String)?.take(80))
+        val numero = { clave: String -> when (val v = o[clave]) { is Long -> v; is Double -> v.toLong(); else -> 0L } }
+        return Evento(tipo, titulo, cuerpo, ts, (o["sesion"] as? String)?.take(80), numero("vuelta"), numero("aid"))
     }
 
-    /** Un aviso vale si trae hora, no es anterior al arranque del servicio y su tipo está encendido. */
-    fun debeAvisar(e: Evento?, arranque: Long, i: Interruptores): Boolean =
-        e != null && e.ts > 0 && e.ts >= arranque && i.permite(e.tipo)
+    /** Solo se avisa si su tipo está encendido (que sea nuevo lo decide [Memoria]). */
+    fun debeAvisar(e: Evento?, i: Interruptores): Boolean = e != null && i.permite(e.tipo)
 
     /** La cookie `lince_disp=<hex>` que guarda el WebView (`otra=1; lince_disp=…`), o null si no está o no es válida. */
     fun tokenDeCookie(cookies: String?): String? = cookies

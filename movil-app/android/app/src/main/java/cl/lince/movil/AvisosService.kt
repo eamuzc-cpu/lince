@@ -40,13 +40,13 @@ class AvisosService : Service() {
             parar()
             return START_NOT_STICKY
         }
-        fijo() // primero el aviso permanente: el sistema exige el primer plano enseguida
+        fijo() // el sistema exige el aviso permanente tras `startForegroundService`; es el mismo y no parpadea (setOnlyAlertOnce)
         if (hilo?.isAlive == true) return START_NOT_STICKY
         // El vínculo es la cookie HttpOnly del WebView; si Android la limpió, el token cifrado de la app.
         val origen = prefs.getString(ConexionActivity.URL_PC, null)
         val token = origen?.let { Avisos.tokenDeCookie(CookieManager.getInstance().getCookie(it)) ?: Vinculo.leer(this) }
         if (origen == null || token == null) {
-            parar() // sin vínculo no hay nada que vigilar
+            parar() // sin vínculo no hay nada que vigilar (`arrancar` ya no llega aquí sin dirección del PC)
             return START_NOT_STICKY
         }
         detenido = false
@@ -75,10 +75,11 @@ class AvisosService : Service() {
     private fun vigilar(origen: String, token: String) {
         hilo = thread(name = "lince-avisos", isDaemon = true) {
             var espera = ESPERA_MIN
-            val arranque = System.currentTimeMillis()
+            // Lo visto se guarda: al reconectar el PC reenvía lo que cayó mientras no había conexión (por número, no por reloj).
+            val memoria = Avisos.Memoria(Avisos.Cursor.leer(prefs.getString(Avisos.PREF_CURSOR, null)))
             while (!detenido) {
                 val desde = System.currentTimeMillis()
-                val r = conectar(origen, token, arranque)
+                val r = conectar(origen, token, memoria)
                 if (detenido) return@thread
                 if (r == REVOCADO) {
                     revocado()
@@ -96,10 +97,11 @@ class AvisosService : Service() {
         }
     }
 
-    private fun conectar(origen: String, token: String, arranque: Long): Int {
+    private fun conectar(origen: String, token: String, memoria: Avisos.Memoria): Int {
         var c: HttpURLConnection? = null
         return try {
-            c = URL("$origen/api/eventos").openConnection() as HttpURLConnection
+            val desde = memoria.cursor?.let { "?aviso_desde=$it" }.orEmpty()
+            c = URL("$origen/api/eventos$desde").openConnection() as HttpURLConnection
             c.requestMethod = "GET"
             c.connectTimeout = 10_000
             c.readTimeout = 90_000 // el servidor manda un comentario de KeepAlive cada 15 s
@@ -108,16 +110,16 @@ class AvisosService : Service() {
             c.setRequestProperty("Accept", "text/event-stream")
             c.setRequestProperty("Cache-Control", "no-cache")
             actual = c
-            when (c.responseCode) {
-                401, 403 -> return REVOCADO // revocado o acceso apagado: no se reintenta
-                200 -> {}
-                else -> return FALLO
+            when (Avisos.clasificar(c.responseCode)) {
+                Avisos.Respuesta.REVOCADO -> return REVOCADO // 401: el PC no reconoce este teléfono (o el token caducó)
+                Avisos.Respuesta.REINTENTAR -> return FALLO  // 403/503 (acceso apagado en el PC), red caída…: se reintenta con espera
+                Avisos.Respuesta.ABIERTO -> {}
             }
             c.inputStream.bufferedReader(Charsets.UTF_8).use { lector ->
                 val troceador = Avisos.Troceador()
                 var linea = lector.readLine() ?: return FALLO
                 while (!detenido) {
-                    troceador.linea(linea)?.let { atender(it, arranque) }
+                    troceador.linea(linea)?.let { atender(it, memoria) }
                     linea = lector.readLine() ?: break
                 }
             }
@@ -130,10 +132,11 @@ class AvisosService : Service() {
         }
     }
 
-    private fun atender(cuerpo: String, arranque: Long) {
+    private fun atender(cuerpo: String, memoria: Avisos.Memoria) {
         val e = Avisos.leer(cuerpo) ?: return
-        if (!Avisos.debeAvisar(e, arranque, interruptores())) return
-        avisar(e)
+        val nuevo = memoria.nuevo(e)
+        memoria.cursor?.let { prefs.edit().putString(Avisos.PREF_CURSOR, it.toString()).apply() }
+        if (nuevo && Avisos.debeAvisar(e, interruptores())) avisar(e)
     }
 
     private fun interruptores() = Avisos.Interruptores(
@@ -251,12 +254,17 @@ class AvisosService : Service() {
         private const val REVOCADO = 2
 
         @Volatile var corriendo = false
+        @Volatile private var ultimoArranque = 0L
 
         private fun prefsDe(c: Context) = c.getSharedPreferences(ConexionActivity.PREFS, Context.MODE_PRIVATE)
 
-        /** Pide el servicio (el arranque en primer plano hay que hacerlo desde la app visible: plugin o Activity). */
+        /** Pide el servicio (el arranque en primer plano hay que hacerlo desde la app visible: plugin o Activity). Solo con vínculo. */
         fun arrancar(c: Context) {
             if (prefsDe(c).getString(ConexionActivity.URL_PC, null) == null) return
+            // Varios `onResume` seguidos no rearman el servicio ni repiten su aviso permanente.
+            val ahora = System.currentTimeMillis()
+            if (ahora - ultimoArranque < 3_000) return
+            ultimoArranque = ahora
             try {
                 c.startForegroundService(Intent(c, AvisosService::class.java))
             } catch (_: Exception) {

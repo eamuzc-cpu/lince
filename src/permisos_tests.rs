@@ -93,6 +93,19 @@ fn sin_solo_lectura_no_toca_nada() {
 }
 
 #[test]
+fn solo_lectura_con_mcp_va_en_dontask_sin_escritura() {
+    let mut c = cfg_ro(&["claude", "-p"], Formato::ClaudeStream);
+    c.mcp = vec!["agentes-vida".into()];
+    let mut a = args(&["claude", "-p"]);
+    restringir(&mut a, &c);
+    assert_eq!(valor_de(&a, "--permission-mode"), Some("dontAsk"), "plan bloquea el MCP: {a:?}");
+    let lista: Vec<&str> = valor_de(&a, "--disallowedTools").unwrap().split(',').collect();
+    for h in ESPERADAS {
+        assert!(lista.contains(&h), "sigue sin poder escribir: falta {h} en {lista:?}");
+    }
+}
+
+#[test]
 fn claude_sustituye_permiso_y_conserva_prohibidas() {
     let c = cfg_ro(&["claude", "-p"], Formato::ClaudeStream);
     let mut a = args(&["claude", "--permission-mode", "acceptEdits", "--disallowedTools", "Read", "-p"]);

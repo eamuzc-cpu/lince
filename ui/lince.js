@@ -7,10 +7,12 @@ import {crearHerramientas, ORIGEN_MCP} from '/mcp3d.js';
 import {crearAgentes} from '/agentes.js';
 import {crearSistemaSolar} from '/sistema-solar.js';
 import {crearHijos} from '/hijos.js';
+import {crearSesiones3d} from '/sesiones3d.js';
 import {notasEnChat} from '/notas-chat.js';
 import {crearDuelo} from '/duelo.js';
 import {crearAsteroides} from '/asteroides.js';
-import {crearCine} from '/cine.js';
+import {crearVisuales} from '/visuales.js';
+let VIS = null; // visuales v30 (palabras, resultado flotante, larga exposición, destello, cielo, cámara directora)
 const NS = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
 let winReduce = false; // ¿Windows tiene apagados los «Efectos de animación»? (lo informa el servidor)
@@ -89,7 +91,7 @@ const MODULOS = {
   mem: {nombre: 'Memoria', cuerpo: 'm-mem'}, mcp: {nombre: 'MCP', cuerpo: 'm-mcp'},
   arch: {nombre: 'Archivos', cuerpo: 'm-arch'}, camb: {nombre: 'Cambios', cuerpo: 'm-camb'},
   chat: {nombre: 'Director', cuerpo: 'm-chat'}, insp: {nombre: 'Inspector', cuerpo: 'm-insp'}, prev: {nombre: 'Vista previa', cuerpo: 'm-preview'}, sis: {nombre: 'Sistema', cuerpo: 'm-sistema'},
-  bit: {nombre: 'Bitácora', cuerpo: 'bitacora'}, hist: {nombre: 'Historial', cuerpo: 'm-hist'}, agentes: {nombre: 'Agentes', cuerpo: 'm-agentes'},
+  bit: {nombre: 'Bitácora', cuerpo: 'bitacora'}, hist: {nombre: 'Historial', cuerpo: 'm-hist'}, agentes: {nombre: 'Sistemas', cuerpo: 'm-agentes'},
 };
 const ORILLAS = ['izq', 'der', 'abajo'];
 const ORILLA_NOMBRE = {izq: 'izquierdo', der: 'derecho', abajo: 'inferior'};
@@ -127,11 +129,12 @@ function cargarDocks() {
 }
 const AG = crearAgentes({caja: $('agentes'), h, abrirModal, confirmar, avisar: t => avisoFlotante(t, true),
   sesionActiva: () => activa?.id, visible: () => moduloVisible('agentes'), elegir: id => M.verSistema?.(id), antesDeLanzar: (id, si) => M.hijos?.reservar(id, si), alLanzar: animarLanzamiento,
-  alVerArchivados: () => AG.cargar()});
+  alVerArchivados: () => AG.cargar(),
+  chats: () => [...sesiones.values()].map(o => ({id: o.id, nombre: o.nombre, activa: o === activa, ocupada: ocupada(o)})), irAChat: id => activar(id)});
 // Lo que Lince dejó a medias al cerrarse: se ofrece reanudar o revertir en la pestaña Agentes.
 fetch('/api/sistemas').then(r => r.json()).then(({sistemas}) => {
   const medias = sistemas.filter(x => x.fase === 'interrumpido');
-  if (medias.length) avisoFlotante(`Quedó a medias: ${medias.map(x => x.nombre).join(', ')}. Reanuda o revierte en la pestaña Agentes (Alt+6).`, true);
+  if (medias.length) avisoFlotante(`Quedó a medias: ${medias.map(x => x.nombre).join(', ')}. Reanuda o revierte en la pestaña Sistemas (Alt+6).`, true);
 }).catch(() => {});
 /** La creación de un director hijo, en la propia escena de Órbitas. En «Reducido», corte directo. */
 async function animarLanzamiento(id) {
@@ -413,7 +416,7 @@ function iniciarDocks() {
 /* ---------- modo solo 3D ---------- */
 function setSolo(v) {
   document.body.classList.toggle('solo', v);
-  $('volver3d').hidden = !v;
+  $('btn-solo').setAttribute('aria-pressed', String(v)); // la barra sigue a la vista: el mismo botón devuelve los paneles
   ls.set('lince.solo', v);
   aplicarTamanos(); sistemaDetalle(moduloVisible('sis'));
   if (v) { cerrarMenu(); document.activeElement?.blur?.(); } else setTimeout(alMostrarTodos, 240);
@@ -436,6 +439,8 @@ const M = { ok: false, nodos: new Map(), pulsos: [], foco: null, tocando: false,
 let THREE, OrbitControls, CSS2DRenderer, CSS2DObject;
 /** El interruptor único de los efectos de v27: la barra de calidad de Configuración (1 = lo más barato apagado). */
 M.calidadEscena = () => PREFS?.apariencia.constelacion_calidad ?? 3;
+/** Nivel de gráficos que ve el usuario: 1 bajo (calidad 1–2), 2 medio (3), 3 alto (4–5). Decide qué animaciones corren. */
+M.nivel = () => { const c = M.calidadEscena(); return c <= 2 ? 1 : c >= 4 ? 3 : 2; };
 
 function glowTextura() {
   const c = document.createElement('canvas'); c.width = c.height = 128;
@@ -463,12 +468,27 @@ function aroTextura() {
 /** Modo cine: botón y atajo. Cualquier toque en el mapa, rueda o tecla lo detiene. */
 function alternarCine() {
   if (!M.ok || !M.cine) return;
-  if (M.cine.activo()) { M.cine.parar(); return; }
-  $('btn-cine').setAttribute('aria-pressed', 'true'); M.cine.iniciar();
+  M.cine.activo() ? M.cine.parar() : M.cine.iniciar();
 }
 $('btn-cine').addEventListener('click', alternarCine);
-$('mapa3d').addEventListener('pointerdown', () => M.cine?.parar(), true);
-document.addEventListener('keydown', e => { if (M.cine?.activo() && !['Control', 'Alt', 'Shift', 'Meta'].includes(e.key) && comboDe(e) !== ATAJOS.cine) M.cine.parar(); }, true);
+$('mapa3d').addEventListener('pointerdown', e => { if (e.target === M.renderer?.domElement) VIS?.directora.parar(); }, true);
+// Cualquier toque detiene el cine (también sobre las capas de cada pantalla), salvo el propio botón de Vistas.
+document.addEventListener('pointerdown', e => { if (!e.target.closest?.('#desp-vistas')) M.cine?.parar(); }, true);
+// Mensaje ↔ orbe (v31): el cursor sobre un mensaje ilumina el orbe de quien lo escribió.
+$('msgs').addEventListener('pointerover', e => VIS?.resaltar(e.target.closest?.('[data-agente]')?.dataset.agente ?? null));
+$('msgs').addEventListener('pointerleave', () => VIS?.resaltar(null));
+document.addEventListener('keydown', e => {
+  if (['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return;
+  if (M.cine?.activo() && comboDe(e) !== ATAJOS.cine) M.cine.parar();
+}, true);
+/* Desplegables de la barra (v31): un botón muestra los demás de su grupo; clic fuera o Esc los recoge. */
+for (const g of document.querySelectorAll('.tb-desp')) {
+  const b = g.querySelector('.tb-desp-btn');
+  b.addEventListener('click', e => { e.stopPropagation(); const abrir = !g.classList.contains('abierto'); document.querySelectorAll('.tb-desp.abierto').forEach(x => { x.classList.remove('abierto'); x.querySelector('.tb-desp-btn').setAttribute('aria-expanded', 'false'); }); g.classList.toggle('abierto', abrir); b.setAttribute('aria-expanded', String(abrir)); });
+}
+const recogerDesp = () => document.querySelectorAll('.tb-desp.abierto').forEach(x => { x.classList.remove('abierto'); x.querySelector('.tb-desp-btn').setAttribute('aria-expanded', 'false'); });
+document.addEventListener('click', e => { if (!e.target.closest?.('.tb-desp')) recogerDesp(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') recogerDesp(); });
 async function iniciar3D() {
   const cont = $('mapa3d');
   THREE = await import('three');
@@ -486,7 +506,7 @@ async function iniciar3D() {
   Object.assign(controls, {enableDamping: true, dampingFactor: .06, enablePan: false, minDistance: 80, maxDistance: 1100,
                            autoRotate: !reducir, autoRotateSpeed: .6});
   M.controles = controls; // para los tests E2E: ¿autorrota?
-  controls.addEventListener('start', () => { M.cine?.parar(); M.tocando = true; clearTimeout(M.tt); if (M.vuelo) { M.vuelo = null; aterrizarSector(M.sector, false); } if (M.viaje) { M.viaje = null; limites(); } }); // arrastrar durante un vuelo cede el control al usuario
+  controls.addEventListener('start', () => { M.cine?.parar(); VIS?.directora.parar(); M.toma = null; M.tocando = true; clearTimeout(M.tt); if (M.vuelo) { M.vuelo = null; aterrizarSector(M.sector, false); } if (M.viaje) { M.viaje = null; limites(); } }); // arrastrar durante un vuelo cede el control al usuario
   controls.addEventListener('end', () => { M.tt = setTimeout(() => { M.tocando = false; }, 4000); });
 
   scene.add(new THREE.AmbientLight(0xffffff, 1.1));
@@ -508,9 +528,19 @@ async function iniciar3D() {
   const fondo = new THREE.Points(estrellasG, new THREE.PointsMaterial({color: 0x8E999C, size: 1.6, sizeAttenuation: false, transparent: true, opacity: .55})); scene.add(fondo);
   // Cielo real (v27): panorámica de la Vía Láctea muy difuminada, siempre centrada en la cámara. Solo de calidad media para arriba.
   const cieloTex = new THREE.TextureLoader().load('/assets/espacio/cielo.webp'); cieloTex.colorSpace = THREE.SRGBColorSpace;
-  const cielo = new THREE.Mesh(new THREE.SphereGeometry(8000, 40, 20), new THREE.MeshBasicMaterial({map: cieloTex, side: THREE.BackSide, transparent: true, opacity: .6, depthWrite: false, depthTest: false, fog: false}));
+  cieloTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const cielo = new THREE.Mesh(new THREE.SphereGeometry(8000, 64, 32), new THREE.MeshBasicMaterial({map: cieloTex, side: THREE.BackSide, transparent: true, opacity: .6, depthWrite: false, depthTest: false, fog: false}));
   cielo.renderOrder = -10; cielo.frustumCulled = false; scene.add(cielo);
   M.cielo = cielo;
+  // Cielo nítido (8192×4096, NASA SVS): solo en calidad 4–5 y si la GPU admite la textura; se carga al primer uso.
+  let cielo8k = renderer.capabilities.maxTextureSize >= 8192 ? null : false;
+  M.cielo8k = () => {
+    if (cielo8k !== null) return;
+    cielo8k = new THREE.TextureLoader().load('/assets/espacio/cielo-8k.webp', t => {
+      t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      cielo.material.map = t; cielo.material.needsUpdate = true; cieloTex.dispose(); M.efectos.cielo8k = 1;
+    });
+  };
   const polar = new THREE.PolarGridHelper(380, 16, 6, 96, 0x273033, 0x273033);
   polar.position.y = -140; polar.material.transparent = true; polar.material.opacity = .4; scene.add(polar);
 
@@ -521,8 +551,8 @@ async function iniciar3D() {
     const b = h('button', {class: 'nodo3d' + (esDir ? ' dir' : ''), id: 'nb-' + x.id, type: 'button'},
       h('span', {class: 'nn', text: x.nombre}), h('span', {class: 'nm', text: x.modelo}), h('span', {class: 'ne', text: 'descansando'})); // nombre, modelo y estado; sin cuenta (pedido del usuario)
     b.style.setProperty('--c', colorOk(x.color));
-    b.addEventListener('click', () => S.sel === x.id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(x.id));
-    if (!esDir) b.addEventListener('contextmenu', ev => { ev.preventDefault(); menuOrbe(x.id, ev.clientX, ev.clientY); });
+    b.addEventListener('click', () => sis !== principal ? activar(sesionPrincipal()) : S.sel === x.id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(x.id));
+    b.addEventListener('contextmenu', ev => { ev.preventDefault(); if (sis === principal) menuOrbe(x.id, ev.clientX, ev.clientY); });
     return b;
   };
   const D_REF = camera.position.length();
@@ -531,14 +561,64 @@ async function iniciar3D() {
   const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => mota(...a), reducir: () => reducir, D_REF};
   // Tareas en cola como rocas de un cinturón exterior (v27): una sola malla instanciada para toda la escena.
   base.asteroides = M.asteroides = crearAsteroides({THREE, padre: scene, max: 40, reducir: () => reducir});
+  /* Silueta de Hermes (caduceo alado) dibujada aquí: sin descargar nada. Blanca sobre transparente; el orbe la tiñe de sombra. */
+  let texHermes = null;
+  const logoHermes = () => texHermes ??= (() => {
+    const c = document.createElement('canvas'); c.width = c.height = 256;
+    const g = c.getContext('2d'); g.fillStyle = g.strokeStyle = '#fff'; g.lineCap = 'round';
+    g.lineWidth = 14; g.beginPath(); g.moveTo(128, 34); g.lineTo(128, 232); g.stroke();      // vara
+    g.beginPath(); g.arc(128, 30, 13, 0, 6.2832); g.fill();                                   // pomo
+    for (const s of [-1, 1]) {                                                                 // alas
+      g.beginPath(); g.moveTo(128, 62);
+      g.bezierCurveTo(128 + s * 40, 30, 128 + s * 92, 34, 128 + s * 112, 48);
+      g.bezierCurveTo(128 + s * 84, 62, 128 + s * 56, 74, 128, 84); g.fill();
+    }
+    g.lineWidth = 11;                                                                          // dos serpientes entrelazadas
+    for (const s of [-1, 1]) { g.beginPath(); for (let y = 96; y <= 220; y += 2) { const x = 128 + s * 30 * Math.sin((y - 96) / 124 * Math.PI * 2.5); y === 96 ? g.moveTo(x, y) : g.lineTo(x, y); } g.stroke(); }
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+  })();
+  const conLogo = a => ({...a, color: colorOk(a.color), logo: a.id === 'hermes' || a.modelo_id === 'hermes' ? logoHermes() : null});
   const principal = crearSistemaSolar(base, {padre: scene, centro: new THREE.Vector3(), id: cfg.director, color: 0xE59A38, etiqueta,
-    agentes: cfg.agentes.filter(a => a.id !== cfg.director).map(a => ({...a, color: colorOk(a.color)}))});
+    agentes: cfg.agentes.filter(a => a.id !== cfg.director).map(conLogo)});
   M.nucleo = principal.nucleo; M.nodos = principal.nodos; M.pulsos = principal.pulsos; M.principal = principal;
   // Los directores hijos viven en esta misma escena, en un anillo amplio alrededor.
   const modeloDe = id => cfg.modelos.find(m => m.id === id);
-  const hijos = crearHijos({...base, scene, elegir: id => M.verSistema(id), colorModelo: id => modeloDe(id)?.color ? colorOk(modeloDe(id).color) : null,
+  const hijos = crearHijos({...base, scene, elegir: id => M.verSistema(id), ficha: (id, sub) => AG.fichaOrbe(id, sub), colorModelo: id => modeloDe(id)?.color ? colorOk(modeloDe(id).color) : null,
     nombreModelo: id => modeloDe(id)?.etiqueta || modeloDe(id)?.nombre || id, verArchivados: () => AG.verArchivados()});
   M.hijos = hijos;
+  // Un sistema por pestaña (chat): la primera es el principal; `sis` es el de la pestaña visible y recibe todo lo que pasa en vivo.
+  const ses3d = crearSesiones3d({...base, scene});
+  let sis = principal;
+  const sesionPrincipal = () => [...sesiones.keys()][0];
+  const solDe = id => id === sesionPrincipal() ? principal : ses3d.sol(id);
+  const nombreModelo = id => modeloDe(id)?.etiqueta || modeloDe(id)?.nombre || null;
+  const etiquetaSesion = (o, a, esDir) => {
+    const x = esDir ? dir : a, modelo = esDir ? nombreModelo(o.directorModelo) ?? x.modelo : x.modelo;
+    const b = h('button', {class: 'nodo3d' + (esDir ? ' dir' : ''), type: 'button', title: `${o.nombre} · ${modelo}`},
+      h('span', {class: 'nn', text: esDir ? o.nombre : x.nombre}), h('span', {class: 'nm', text: modelo}), h('span', {class: 'ne', text: 'descansando'}));
+    b.style.setProperty('--c', colorOk(x.color));
+    const mio = () => activa?.id === o.id;
+    b.addEventListener('click', () => !mio() ? activar(o.id) : S.sel === x.id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(x.id));
+    b.addEventListener('contextmenu', ev => { ev.preventDefault(); if (mio()) menuOrbe(x.id, ev.clientX, ev.clientY); });
+    return b;
+  };
+  const agentesSesion = () => cfg.agentes.filter(a => a.id !== cfg.director).map(conLogo);
+  function usarSistema(sol) {
+    if (!sol || sol === sis) return;
+    sis.limpiar(); sis = sol;
+    M.nucleo = sol.nucleo; M.nodos = sol.nodos; M.pulsos = sol.pulsos; M.principal = sol;
+  }
+  M.solDeSesion = solDe;
+  M.sesiones3d = ses3d;
+  /** Pestañas abiertas o cerradas, o cambio de pestaña: los sistemas siguen a la lista y la cámara va al de la visible. */
+  M.cambiarSesion = () => {
+    ses3d.sincronizar([...sesiones.values()], sesionPrincipal(), etiquetaSesion, agentesSesion());
+    const antes = sis;
+    usarSistema(solDe(activa?.id) ?? principal);
+    if (sis !== antes) VIS?.limpiar();
+    if (sis !== antes && M.sector === 'orbes') M.verSistema('principal');
+  };
+  M.nacerSesion = id => ses3d.nacer(id);
 
   // mira de bloqueo
   const mira = new THREE.Sprite(new THREE.SpriteMaterial({map: miraTextura(), transparent: true, depthTest: false, opacity: 0}));
@@ -578,15 +658,15 @@ async function iniciar3D() {
     }
     if (mVivas || antes) { mGeo.attributes.position.needsUpdate = true; mGeo.attributes.color.needsUpdate = true; }
   };
-  M.pulso = (id, color, reversa, etiqueta = '', falla = false) => principal.pulso(id, color, reversa, etiqueta, falla);
+  M.pulso = (id, color, reversa, etiqueta = '', falla = false) => sis.pulso(id, color, reversa, etiqueta, falla);
   M.limpiarPulsos = () => {
-    principal.limpiar();
+    sis.limpiar();
     mT0.fill(-9); mCol.fill(0); mGeo.attributes.color.needsUpdate = true; // sin chispas ni estelas de otra pestaña
   };
-  M.escribe = id => principal.escribe(id);
-  M.archivo = (id, ruta) => principal.archivo(id, recortar(ruta.split('/').pop(), 26));
-  M.nacer = id => principal.nacer(id);
-  M.barrido = (id, de, a) => principal.barrido(id, de, a);
+  M.escribe = id => sis.escribe(id);
+  M.archivo = (id, ruta) => sis.archivo(id === cfg.director ? sis.nucleo.id : id, recortar(ruta.split('/').pop(), 26));
+  M.nacer = id => sis.nacer(id);
+  M.barrido = (id, de, a) => sis.barrido(id, de, a);
   /** Posición en pantalla (px de la ventana) de un orbe, o null si no se ve (detrás de la cámara o fuera del mapa). */
   M.pantalla = id => {
     const o = id === cfg.director ? M.nucleo : M.nodos.get(id); if (!o) return null;
@@ -606,31 +686,52 @@ async function iniciar3D() {
     M.nucleo.label.classList.toggle('sel', f === cfg.director);
   };
 
+  VIS = crearVisuales({THREE, M, h, scene, camera, renderer, cont, reducir: () => reducir, director: cfg.director,
+    nombre: id => (id === cfg.director ? dir : cfg.porId.get(id))?.nombre ?? id,
+    color: id => colorOk((id === cfg.director ? dir : cfg.porId.get(id))?.color ?? '#EAE6DF'),
+    dirPiensa: () => S.est.get(cfg.director) === 'pensando',
+    abrirOrden: id => { const el = $('msgs').querySelector(`.llamada[data-orden="${id}"]`); if (!el) return; el.scrollIntoView({block: 'center', behavior: reducir ? 'auto' : 'smooth'}); el.classList.add('vis-brillo'); setTimeout(() => el.classList.remove('vis-brillo'), 1600); },
+    aviso: t => avisoFlotante(t)});
+  M.vis = VIS;
+
   // ---- interacción ----
   const ray = new THREE.Raycaster(), ptr = new THREE.Vector2(); let down = null;
-  const objetivos = () => [M.nucleo.mesh, ...[...M.nodos.values()].map(nd => nd.mesh), ...hijos.objetivos()];
+  const objetivos = () => [...principal.objetivos(), ...ses3d.objetivos(), ...hijos.objetivos()];
   const golpe = ev => {
     if (M.sector !== 'orbes') return undefined; // arriba, los clics son de la constelación
     const r = renderer.domElement.getBoundingClientRect();
     ptr.set((ev.clientX - r.left) / r.width * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ptr, camera);
+    const sonda = ray.intersectObjects(hijos.sondasEnOrbita(), false)[0]?.object.userData.entrega;
+    if (sonda) return {entrega: sonda}; // una Voyager en órbita: trae una entrega por revisar
     const hit = ray.intersectObjects(objetivos(), false)[0]?.object;
     if (!hit) return undefined;
     if (hit === M.nucleo.mesh) return cfg.director;
     const mio = [...M.nodos.values()].find(nd => nd.mesh === hit)?.id;
     if (mio) return mio;
+    const otra = principal.objetivos().includes(hit) ? sesionPrincipal() : ses3d.idDe(hit);
+    if (otra) return {sesion: otra}; // el sistema de otra pestaña: se cambia a ella
     const sistema = hijos.idDe(hit);
-    return sistema ? {sistema} : undefined; // un hijo: se viaja hasta él (nunca abre el inspector del principal)
+    return sistema ? {sistema, sub: hijos.subDe(sistema, hit)} : undefined; // un hijo: la cámara sigue ese orbe (nunca abre el inspector del principal)
   };
   renderer.domElement.addEventListener('pointerdown', e => { down = {x: e.clientX, y: e.clientY, t: performance.now()}; });
   renderer.domElement.addEventListener('pointerup', e => {
     const d = down; down = null;
     if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || performance.now() - d.t > 500) return;
     const id = golpe(e);
-    if (id?.sistema) M.verSistema(id.sistema);
+    if (id?.entrega) AG.disco(id.entrega);
+    else if (id?.sesion) activar(id.sesion);
+    else if (id?.sistema) AG.fichaOrbe(id.sistema, id.sub); // un orbe de un sistema hijo: su ficha (el viaje queda en «Ir al sistema»)
     else if (id) S.sel === id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(id);
   });
-  renderer.domElement.addEventListener('pointermove', e => { if (!down) renderer.domElement.style.cursor = golpe(e) ? 'pointer' : 'grab'; });
+  let parEnChat = null; // Mensaje ↔ orbe (v31): el orbe bajo el cursor marca sus mensajes en el chat
+  renderer.domElement.addEventListener('pointermove', e => {
+    if (down) return;
+    const g = golpe(e), id = typeof g === 'string' ? g : null; renderer.domElement.style.cursor = g ? 'pointer' : 'grab';
+    if (id === parEnChat) return; parEnChat = id;
+    document.querySelectorAll('#msgs .vis-par').forEach(x => x.classList.remove('vis-par'));
+    if (id) document.querySelectorAll(`#msgs [data-agente="${CSS.escape(id)}"]`).forEach(x => x.classList.add('vis-par'));
+  });
 
   // ---- tamaño: el mapa ocupa toda la ventana ----
   const ajustar = () => {
@@ -654,8 +755,9 @@ async function iniciar3D() {
     const d = SECTORES[s];
     Object.assign(controls, {minDistance: d.min, maxDistance: d.max, enablePan: d.pan});
     if (fijar) { camera.position.set(...d.pos); controls.target.set(...d.tgt); }
+    if (fijar && s === 'orbes') { camera.position.add(sis.centro); controls.target.add(sis.centro); } // vuelve al sistema de la pestaña visible
     if (s === 'orbes') {
-      M.vista = {tipo: 'principal'};
+      M.vista = {tipo: 'principal', sis};
       M.enfocar(M.focoOrbe); // el foco que tenía antes de subir
     }
     M.alCambiarSector?.(s);
@@ -664,12 +766,12 @@ async function iniciar3D() {
   /* La vista dentro de las Órbitas: el principal, un hijo o todo junto. La escena es una sola: solo se mueve la cámara. */
   M.vista = {tipo: 'principal'};
   const D0 = Math.hypot(430, 640), RUMBO = new THREE.Vector3(0, 430, 640).normalize();
-  const centroDeVista = () => M.vista.tipo === 'hijo' ? hijos.centro(M.vista.id) ?? cero : M.vista.centro ?? cero;
+  const centroDeVista = () => M.vista.tipo === 'hijo' ? hijos.centro(M.vista.id) ?? sis.centro : M.vista.centro ?? sis.centro; // «principal» = el sistema de la pestaña visible
   const RUMBO_GLOBAL = new THREE.Vector3(0, .72, .69).normalize();
   /** Mira y distancia para que la caja de TODOS los sistemas quepa en el mapa con un 15 % de margen. */
   const encuadreGlobal = () => {
     const lados = [[380, 0, 0], [-380, 0, 0], [0, 0, 380], [0, 0, -380], [0, 130, 0]];
-    const puntos = [cero, ...hijos.ids().map(i => hijos.centro(i))].flatMap(c => lados.map(l => new THREE.Vector3(...l).add(c)));
+    const puntos = [cero, ...ses3d.ids().map(i => ses3d.centro(i)), ...hijos.ids().map(i => hijos.centro(i))].flatMap(c => lados.map(l => new THREE.Vector3(...l).add(c)));
     const centro = new THREE.Box3().setFromPoints(puntos).getCenter(new THREE.Vector3());
     const der = new THREE.Vector3(0, 1, 0).cross(RUMBO_GLOBAL).normalize(), arr = RUMBO_GLOBAL.clone().cross(der);
     const tv = Math.tan(camera.fov * Math.PI / 360), th = tv * camera.aspect;
@@ -685,45 +787,123 @@ async function iniciar3D() {
     return {centro, dist};
   };
   const limites = () => Object.assign(controls, M.vista.tipo === 'global' ? {minDistance: 400, maxDistance: 20000} : {minDistance: SECTORES.orbes.min, maxDistance: SECTORES.orbes.max});
-  M.verSistema = id => {
-    M.lanzamiento?.terminar(false);
-    if (M.sector !== 'orbes') { M.pendiente = id; M.irASector('orbes'); return; }
-    if (M.vuelo) { M.pendiente = id; return; }
+  /** Adónde va la cámara para ver `id` (principal, global o un hijo); null si no hay nada que ver. */
+  const destinoVista = id => {
     let tipo = id === 'principal' || id === 'global' ? id : 'hijo';
-    let centro = tipo === 'hijo' ? hijos.centro(id) : cero;
-    if (!centro) return;
+    let centro = tipo === 'hijo' ? hijos.centro(id) : sis.centro;
+    if (!centro) return null;
     let dist = D0;
     if (tipo === 'global') {
-      if (hijos.ids().length) ({centro, dist} = encuadreGlobal());
-      else { if (M.vista.tipo === 'principal') return; tipo = 'principal'; } // sin hijos, la cámara de siempre
+      if (hijos.ids().length || ses3d.ids().length) ({centro, dist} = encuadreGlobal());
+      else tipo = 'principal'; // sin hijos, la cámara de siempre
     }
-    if (tipo === 'principal' && M.vista.tipo === 'principal' && !M.viaje) return;
-    M.vista = {tipo, id: tipo === 'hijo' ? id : null, centro: tipo === 'global' ? centro : null};
+    const pos = centro.clone().addScaledVector(tipo === 'global' ? RUMBO_GLOBAL : RUMBO, dist);
+    return {tipo, centro: centro.clone(), pos, vista: {tipo, id: tipo === 'hijo' ? id : null, centro: tipo === 'global' ? centro : null, sis}};
+  };
+  M.verSistema = id => {
+    M.lanzamiento?.terminar(false);
+    if (M.sector !== 'orbes') {
+      // Desde un panel de arriba: un solo viaje directo al sistema (antes eran dos, con una pausa entre medio).
+      const d = id === 'principal' ? null : destinoVista(id);
+      if (!d || reducir) { M.pendiente = id; M.irASector('orbes'); return; }
+      M.irASector('orbes', {hasta: {pos: d.pos, tgt: d.centro}, vista: d.vista}); return;
+    }
+    if (M.vuelo) { M.pendiente = id; return; }
+    const d = destinoVista(id); if (!d) return;
+    const {tipo, centro, pos} = d;
+    if (tipo === 'principal' && M.vista.tipo === 'principal' && (id === 'global' || (M.vista.sis === sis && !M.viaje))) return;
+    M.vista = d.vista;
+    if (M.seguir?.id !== M.vista.id) M.seguir = null;
     if (M.foco && tipo !== 'principal') { M.foco = null; M.sombras(); }
     M.transicion = -9;
-    const pos = centro.clone().addScaledVector(tipo === 'global' ? RUMBO_GLOBAL : RUMBO, dist);
     M.efectos.viajes = (M.efectos.viajes ?? 0) + 1;
     if (reducir) { M.viaje = null; limites(); camera.position.copy(pos); controls.target.copy(centro); return; }
     Object.assign(controls, {minDistance: 1, maxDistance: 100000});
-    M.viaje = {t0: M.t, dur: 1.4, desde: {pos: camera.position.clone(), tgt: controls.target.clone()}, hasta: {pos, tgt: centro.clone()}};
+    M.viaje = salto(pos, centro.clone(), .45, 1.25);
   };
-  // Modo cine (v27): la cámara recorre sola los sistemas (principal, los que trabajan, el resto); cualquier toque lo detiene.
-  M.cine = crearCine({
-    sitios: () => [{id: 'principal', trabajando: [...principal.nodos.values()].some(nd => nd.estado === 'pensando' || nd.estado === 'trabajando'), orden: 0},
-      ...hijos.ids().map((id, i) => ({id, trabajando: hijos.nodo(id)?.s.fase === 'corriendo', orden: i + 1}))],
-    volarA: id => new Promise(res => {
-      M.verSistema(id);
-      const t0 = performance.now(), f = () => ((!M.viaje && !M.vuelo) || performance.now() - t0 > 9000 ? res() : requestAnimationFrame(f));
-      requestAnimationFrame(() => requestAnimationFrame(f)); // el viaje arranca en el cuadro siguiente
-    }),
-    alTerminar: () => $('btn-cine').setAttribute('aria-pressed', 'false'),
-  });
+  /* Salto (v31): la cámara gira hacia el destino (`giro` s), viaja con estrellas estiradas (`dur` s) y llega con un destello.
+     `vel` (0-1) y `carga` (0-1) los lee visuales.js para el túnel; los mismos objetos sirven para M.vuelo y M.viaje. */
+  /* La mirada se gira por arco (slerp de la dirección), nunca moviendo el punto mirado en línea recta: así no pasa junto a la
+     cámara (eso daba giros de miles de °/s). La traslación arranca al 55 % del giro, sin pararse entre girar y viajar. */
+  const suave = k => (1 - Math.cos(Math.PI * k)) / 2; // giro en seno: la mitad de pico que la cúbica
+  const SOLAPE = .55, qGiro = new THREE.Quaternion(), qUno = new THREE.Quaternion();
+  const girarDir = (a, b, k, out) => out.copy(a).applyQuaternion(qUno.identity().slerp(qGiro.setFromUnitVectors(a, b), k));
+  const salto = (pos, tgt, giro, dur, extra = {}) => {
+    const desde = {pos: camera.position.clone(), tgt: controls.target.clone()};
+    const dist0 = Math.max(60, desde.tgt.distanceTo(desde.pos)), dir0 = desde.tgt.clone().sub(desde.pos).normalize();
+    const rumbo = tgt.clone().sub(desde.pos), dirM = rumbo.lengthSq() > 1 ? rumbo.normalize() : dir0.clone();
+    const dirF = tgt.clone().sub(pos), distF = Math.max(1, dirF.length()); dirF.normalize();
+    // Hacia atrás: la cámara se mueve al revés de donde mira al terminar de girar (alejarse, volver a la vista global).
+    const atras = pos.clone().sub(desde.pos).dot(dirM) < 0;
+    giro = Math.min(1.05, Math.max(.3, giro * dir0.angleTo(dirM) / (Math.PI / 2))); // girar 150° toma más que girar 30°: sin latigazos
+    return {t0: M.t, giro, dur, desde, dir0, dirM, dirF, dist0, distF, hasta: {pos, tgt}, vel: 0, carga: 0, atras, d: new THREE.Vector3(), d2: new THREE.Vector3(), ...extra};
+  };
+  /** Cambia el destino del viaje en curso hacia `s` (llegaron datos y cambió el encuadre) sin salto: se recalcula el origen
+      para que la cámara siga en el mismo punto. Solo en la primera mitad; después, false y el sector encuadra al llegar. */
+  M.retocarVuelo = (s, pos, tgt) => {
+    const v = M.vuelo; if (!v || v.s !== s || v.vista) return false;
+    const k = Math.max(0, Math.min(1, (M.t - v.t0 - v.giro * SOLAPE) / v.dur)), kp = ease(k);
+    if (k > .5) return false;
+    v.desde.pos = camera.position.clone().addScaledVector(pos, -kp).divideScalar(1 - kp);
+    v.hasta = {pos: pos.clone(), tgt: tgt.clone()};
+    v.dirF = tgt.clone().sub(pos); v.distF = Math.max(1, v.dirF.length()); v.dirF.normalize();
+    return true;
+  };
+  /** Avanza un salto; devuelve true al llegar. */
+  const avanzarSalto = v => {
+    const T = M.t - v.t0, g = suave(Math.min(1, T / v.giro));
+    const k = Math.max(0, Math.min(1, (T - v.giro * SOLAPE) / v.dur)), kp = ease(k);
+    v.carga = k > 0 ? 1 - k : g; v.vel = Math.sin(Math.PI * Math.min(1, k * 1.08));
+    camera.position.lerpVectors(v.desde.pos, v.hasta.pos, kp);
+    girarDir(v.dir0, v.dirM, g, v.d2); // primero hacia el destino…
+    girarDir(v.d2, v.dirF, suave(Math.max(0, Math.min(1, (k - .3) / .7))), v.d); // …y en la segunda mitad, a la mirada final
+    controls.target.copy(camera.position).addScaledVector(v.d, v.dist0 + (v.distF - v.dist0) * kp);
+    if (k >= 1) controls.target.copy(v.hasta.tgt); // exacto al llegar
+    return k >= 1;
+  };
+  /* Toma (v31): la cámara gira alrededor de lo que mira, sube o baja y se acerca. `lineal`: giro a ritmo constante (cine). */
+  const EJE_Y = new THREE.Vector3(0, 1, 0);
+  M.tomar = (giro, alza, acerca, dur, lineal = false) => {
+    const tgt = controls.target.clone();
+    M.toma = {t0: M.t, dur, tgt, off: camera.position.clone().sub(tgt), giro, alza, acerca, lineal};
+  };
+  const avanzarToma = () => {
+    const v = M.toma; if (!v || M.vuelo || M.viaje) return;
+    const k = Math.min(1, (M.t - v.t0) / v.dur), e = v.lineal ? k : k * k * (3 - 2 * k), off = v.off.clone().applyAxisAngle(EJE_Y, v.giro * e);
+    off.y += v.off.length() * v.alza * e; off.multiplyScalar(1 + (v.acerca - 1) * e);
+    camera.position.copy(v.tgt).add(off); controls.target.copy(v.tgt);
+    if (k >= 1) M.toma = null;
+  };
+  /* Cine (v32): recorre todo (Órbitas, cada sistema, Memoria, MCP, Historial y Archivos). En cada sitio da una vuelta
+     lenta de 15 s alrededor de lo que mira y salta al siguiente con el túnel. Cualquier toque, rueda o tecla lo detiene. */
+  M.cine = (() => {
+    const VUELTA = 15;
+    let activo = false, turno = 0, actual = null;
+    const hasta = (cond, mi, max) => new Promise(r => { const t0 = performance.now(); const f = () => mi !== turno ? r(false) : cond() || performance.now() - t0 > max ? r(true) : requestAnimationFrame(f); f(); });
+    const pausa = (ms, mi) => new Promise(r => setTimeout(() => r(mi === turno), ms));
+    const sitios = () => ['orbes', ...hijos.ids().map(id => 'sis:' + id), 'memoria', 'mcp', 'historial', 'archivos'];
+    async function bucle(mi) {
+      for (let i = 0; mi === turno; i++) {
+        const l = sitios(), s = l[i % l.length]; actual = s;
+        if (s.startsWith('sis:')) M.verSistema(s.slice(4));
+        else if (s === 'orbes' && M.sector === 'orbes') M.verSistema('principal');
+        else M.irASector(s, {forzar: true});
+        M.efectos.recorrido = (M.efectos.recorrido ?? 0) + 1;
+        if (!await hasta(() => !M.vuelo && !M.viaje && !M.pendiente, mi, 9000)) return;
+        if (!await pausa(300, mi)) return;
+        M.tomar(i % 2 ? -1.7 : 1.7, .08, .92, VUELTA, true); // ~100° en 15 s: se nota el giro, no marea
+        if (!await hasta(() => !M.toma, mi, (VUELTA + 5) * 1000)) return;
+      }
+    }
+    return {
+      activo: () => activo, actual: () => activo ? actual : null,
+      iniciar() { if (activo || !M.ok) return; VIS?.directora.parar(); activo = true; $('btn-cine').setAttribute('aria-pressed', 'true'); bucle(++turno); },
+      parar() { if (!activo) return; activo = false; turno++; actual = null; M.toma = null; $('btn-cine').setAttribute('aria-pressed', 'false'); },
+    };
+  })();
   const avanzarViaje = () => {
     const v = M.viaje; if (!v) return;
-    const k = Math.min(1, (M.t - v.t0) / v.dur);
-    camera.position.lerpVectors(v.desde.pos, v.hasta.pos, ease(k));
-    controls.target.lerpVectors(v.desde.tgt, v.hasta.tgt, ease(Math.min(1, k * 1.25)));
-    if (k >= 1) { M.viaje = null; limites(); }
+    if (avanzarSalto(v)) { M.viaje = null; limites(); }
   };
   const ease = k => k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
   /** Vuela (o salta, con «Reducido») a un sector. Solo lo llama una acción del usuario: nunca `alMostrar`, el SSE ni abrir un documento. */
@@ -736,47 +916,72 @@ async function iniciar3D() {
     M.alCambiarSector?.(s, true);
     if (reducir) { M.vuelo = null; aterrizarSector(s); return; }
     Object.assign(controls, {minDistance: 1, maxDistance: 100000}); // sin límites mientras vuela
-    M.vuelo = {t0: M.t, dur: .9, s, arco: antes === 'orbes' ? 1 : .3, desde: {pos: camera.position.clone(), tgt: controls.target.clone()},
-      hasta: {pos: new THREE.Vector3(...d.pos), tgt: new THREE.Vector3(...d.tgt)}};
+    const hasta = o.hasta ?? {pos: new THREE.Vector3(...d.pos), tgt: new THREE.Vector3(...d.tgt)};
+    if (s === 'orbes' && !o.hasta) { hasta.pos.add(sis.centro); hasta.tgt.add(sis.centro); } // aterriza en el sistema de la pestaña visible, sin salto al final
+    M.vuelo = salto(hasta.pos, hasta.tgt, .55, 1.3, {s, vista: o.vista});
   };
   const avanzarVuelo = () => {
     const v = M.vuelo; if (!v) return;
-    const k = Math.min(1, (M.t - v.t0) / v.dur), kp = ease(k), kt = ease(Math.min(1, k * 1.3)); // la mira se adelanta: primero mira hacia arriba
-    camera.position.lerpVectors(v.desde.pos, v.hasta.pos, kp);
-    controls.target.lerpVectors(v.desde.tgt, v.hasta.tgt, kt); controls.target.y += Math.sin(Math.PI * k) * 90 * v.arco;
-    if (k >= 1) { M.vuelo = null; aterrizarSector(v.s); }
+    if (!avanzarSalto(v)) return;
+    M.vuelo = null;
+    if (!v.vista) { aterrizarSector(v.s, false); return; } // la cámara ya está en su destino: recolocarla daba un salto si el encuadre cambió en pleno viaje
+    aterrizarSector(v.s, false); // ya está donde debe: no se recoloca la cámara
+    M.vista = v.vista; M.transicion = -9; if (M.seguir?.id !== M.vista.id) M.seguir = null;
+    if (M.foco && v.vista.tipo !== 'principal') { M.foco = null; M.sombras(); }
+    limites();
+  };
+  /* Seguir un orbe de un sistema hijo (su director o un subagente): la cámara lo acompaña en su órbita. Si estás en otra
+     vista, primero viaja a ese sistema. Tocar otra vez el mismo orbe lo suelta. */
+  M.seguir = null;
+  M.seguirOrbe = (id, sub = null) => {
+    if (M.seguir?.id === id && M.seguir.sub === sub) { M.seguir = null; objetivoDist = D0; M.transicion = M.t; return; }
+    M.seguir = {id, sub, listo: false};
+    if (M.vista.tipo !== 'hijo' || M.vista.id !== id) { const s = M.seguir; M.verSistema(id); M.seguir = s; }
   };
   M.enfocar = id => {
+    if (id) M.seguir = null;
     if (M.sector !== 'orbes' || M.vuelo) { M.focoOrbe = id; return; } // fuera de las órbitas, abrir o cerrar algo no mueve la cámara
     if (id && M.vista.tipo !== 'principal') M.verSistema('principal'); // inspeccionar a un agente tuyo te trae de vuelta
     M.foco = id; M.transicion = M.t; M.retTs = M.t; M.sombras(); objetivoDist = id ? (id === cfg.director ? 150 : 130) : 770;
   };
-  let ultimoCuadro = 0, cuadros = 0, ventana = performance.now();
+  let ultimoCuadro = 0, cuadros = 0, ventana = performance.now(), dtMedio = 1 / 60;
   renderer.setAnimationLoop(() => {
     if (document.hidden) return;
     const ahora = performance.now();
-    if (M.topeFps && ahora - ultimoCuadro < 1000 / M.topeFps - 5) return; // calidad baja: menos cuadros en la constelación
+    // Tope: el de la calidad baja; si no, 60 (un monitor de 144 Hz no dibuja 144 veces la misma escena) y 30 si usas otra
+    // ventana (Lince a la vista en otro monitor sigue animado, a mitad de costo de GPU).
+    const tope = M.topeFps || (document.hasFocus() ? 60 : 30);
+    if (ahora - ultimoCuadro < 1000 / tope - 5) return;
     ultimoCuadro = ahora; cuadros++;
     if (ahora - ventana >= 1000) { // si la ventana estuvo oculta, esa medida no cuenta
-      if (ahora - ventana < 2500) { M.fps = cuadros * 1000 / (ahora - ventana); if (M.sector !== 'orbes' && !M.vuelo) vigilarFps(M.fps); }
+      if (ahora - ventana < 2500) { M.fps = cuadros * 1000 / (ahora - ventana); if (M.sector !== 'orbes' && !M.vuelo && document.hasFocus()) vigilarFps(M.fps); } // sin foco va a 30 a propósito: no es lentitud
       cuadros = 0; ventana = ahora;
     }
-    const dt = Math.min(reloj.getDelta(), .1); M.t += dt; const t = M.t;
+    // En pleno viaje, un cuadro trabado (carga de datos, GC) no adelanta el reloj más que un cuadro normal: se nota como pausa
+    // mínima, no como salto. Con pocos fps parejos no frena nada (se compara con el promedio reciente, no con 60 Hz).
+    const crudo = Math.min(reloj.getDelta(), .1), dt = M.vuelo || M.viaje ? Math.min(crudo, Math.max(1 / 60, dtMedio * 1.2)) : crudo;
+    dtMedio += (crudo - dtMedio) * (crudo > dtMedio * 2 ? .02 : .1); M.t += dt; const t = M.t;
     const W = cont.clientWidth, H = cont.clientHeight;
-    principal.cuadro(t, dt, {vel: M.vel, foco: M.foco, cuota: id => M.cuotas.get(id) ?? 0, trabajo: id => M.trabajo.get(id) ?? 0, atenuado, restante: M.restante, eclipse: eclipseDe, piensa: S.est.get(cfg.director) === 'pensando', ancho: W, alto: H, detalle: true});
+    const vistaActiva = {vel: M.vel, foco: M.foco, cuota: id => M.cuotas.get(id) ?? 0, trabajo: id => M.trabajo.get(id) ?? 0, atenuado, restante: M.restante, cuentaDir: S.cuentaDe.get(cfg.director), eclipse: eclipseDe, piensa: S.est.get(cfg.director) === 'pensando', tecla: M.tecla ?? -9, ancho: W, alto: H, detalle: true};
+    principal.cuadro(t, dt, sis === principal ? vistaActiva : {vel: M.vel, foco: null, cuota: () => 0, trabajo: () => 0, atenuado: () => 1, piensa: false, ancho: W, alto: H, detalle: true});
+    ses3d.cuadro(t, dt, {vel: M.vel, ancho: W, alto: H}, sis, vistaActiva);
     hijos.cuadro(t, dt, {vel: M.vel, ancho: W, alto: H});
-    // Rocas: lo que espera turno en el principal (mensajes en cola y puestos esperando). Con calidad 1 no hay.
-    const enCola = (S.cola?.length ?? 0) + [...principal.nodos.values()].filter(nd => nd.estado === 'esperando').length;
-    M.asteroides.fijar('principal', {centro: cero, n: M.calidadEscena() >= 2 ? enCola : 0, color: 0xE59A38, radio: 350});
+    // Rocas: lo que espera turno en la pestaña visible (mensajes en cola y puestos esperando). Con calidad 1 no hay.
+    const enCola = (S.cola?.length ?? 0) + [...sis.nodos.values()].filter(nd => nd.estado === 'esperando').length;
+    M.asteroides.fijar('principal', {centro: sis.centro, n: M.calidadEscena() >= 2 ? enCola : 0, color: 0xE59A38, radio: 350});
     M.asteroides.cuadro(t, dt);
     motasAlDia(t, dt);
     avanzarVuelo();
+    VIS.cuadro(t);
     for (const c of constelaciones()) c.cuadro(t);
     avanzarViaje();
+    avanzarToma();
     M.lanzamiento?.cuadro(ahora);
     if (M.vista.tipo === 'hijo' && !hijos.centro(M.vista.id)) M.verSistema('principal');
     const enOrbes = M.sector === 'orbes' && !M.vuelo && !M.viaje && !M.lanzamiento;
-    const foco = enOrbes ? M.foco : null, fp = foco ? principal.posMundo(foco, v2) : centroDeVista(); // mira + cámara
+    const sigue = enOrbes && M.seguir && M.vista.tipo === 'hijo' && M.vista.id === M.seguir.id ? hijos.posOrbe(M.seguir.id, M.seguir.sub, v2) : null;
+    if (sigue && !M.seguir.listo) { M.seguir.listo = true; M.transicion = M.t; M.retTs = M.t; objetivoDist = M.seguir.sub ? 130 : 150; } // al llegar, se acerca
+    const foco = enOrbes ? (sigue ? 'hijo' : M.foco) : null, fp = sigue ?? (foco ? sis.posMundo(foco === cfg.director ? sis.nucleo.id : foco, v2) : centroDeVista()); // mira + cámara
     if (foco) { mira.position.copy(fp); const c = Math.min(1, (t - M.retTs) / .35); mira.scale.setScalar(40 * (1 + .7 * (1 - c * c))); mira.material.opacity = c; }
     else mira.material.opacity = 0;
     if (enOrbes) {
@@ -793,29 +998,97 @@ async function iniciar3D() {
     // el polvo de estrellas acompaña a la cámara solo lejos de las órbitas (arriba hay paralaje; en las órbitas queda como siempre)
     // …y desde la vista global envuelve a la cámara (visto desde fuera sería una nube).
     cielo.position.copy(camera.position); cielo.visible = M.calidadEscena() >= 3;
+    if (M.calidadEscena() >= 4) M.cielo8k();
     fondo.position.copy(controls.target).multiplyScalar(.85 * Math.min(1, Math.max(0, (controls.target.length() - 400) / 200))).lerp(camera.position, alejada);
     // alerta del sistema: el halo del director vira apenas hacia bermellón
     M.nucleo.halo.material.color.lerp(M.alerta ? colores.berm : colores.ambar, .04);
     if (!M.lanzamiento) controls.update(); // durante el lanzamiento la cámara la lleva él (y el ratón)
-    renderer.render(scene, camera); labelR.render(scene, camera);
+    renderer.render(scene, camera); VIS.despuesDeRender(); labelR.render(scene, camera);
+    repelerEtiquetas(t);
   });
+  /* Repulsión de las cajas de nombre de los orbes (v29): si dos se tapan, se empujan hasta verse las dos.
+     La posición se mide cada ~120 ms (leerla fuerza un layout); el desplazamiento se suaviza en cada cuadro con `translate`,
+     que se suma al `transform` que pone CSS2DRenderer en la caja de fuera sin pisarlo. */
+  const empuje = new WeakMap(); let tRepeler = 0, cajasVivas = [];
+  function repelerEtiquetas(t) {
+    if (M.sector !== 'orbes') { if (cajasVivas.length) { cajasVivas.forEach(el => { el.style.translate = ''; empuje.delete(el); }); cajasVivas = []; } return; }
+    if (t - tRepeler > .12) {
+      tRepeler = t;
+      const els = [...labelR.domElement.querySelectorAll('.nodo3d-r > *')].filter(el => el.parentElement.style.display !== 'none' && el.offsetParent);
+      for (const el of cajasVivas) if (!els.includes(el)) { el.style.translate = ''; empuje.delete(el); }
+      cajasVivas = els;
+      const c = els.map(el => {
+        const r = el.getBoundingClientRect(), e = empuje.get(el) ?? {x: 0, y: 0, ox: 0, oy: 0};
+        empuje.set(el, e);
+        return {e, x: r.left - e.x, y: r.top - e.y, w: r.width, h: r.height, ox: 0, oy: 0};
+      }).filter(b => b.w > 0);
+      for (let it = 0; it < 10; it++) {
+        let quieto = true;
+        for (let a = 0; a < c.length; a++) for (let b = a + 1; b < c.length; b++) {
+          const A = c[a], B = c[b], m = 3;
+          const dx = Math.min(A.x + A.ox + A.w, B.x + B.ox + B.w) - Math.max(A.x + A.ox, B.x + B.ox) + m;
+          const dy = Math.min(A.y + A.oy + A.h, B.y + B.oy + B.h) - Math.max(A.y + A.oy, B.y + B.oy) + m;
+          if (dx <= 0 || dy <= 0) continue;
+          quieto = false;
+          // Se empuja por el eje que menos cuesta; cada una cede la mitad.
+          if (dy <= dx) { const s = (A.y + A.oy + A.h / 2 <= B.y + B.oy + B.h / 2 ? -1 : 1) * dy / 2; A.oy += s; B.oy -= s; }
+          else { const s = (A.x + A.ox + A.w / 2 <= B.x + B.ox + B.w / 2 ? -1 : 1) * dx / 2; A.ox += s; B.ox -= s; }
+        }
+        if (quieto) break;
+      }
+      for (const b of c) { b.e.ox = b.ox; b.e.oy = b.oy; }
+    }
+    for (const el of cajasVivas) {
+      const e = empuje.get(el); if (!e) continue;
+      const k = reducir ? 1 : .25;
+      e.x += (e.ox - e.x) * k; e.y += (e.oy - e.y) * k;
+      el.style.translate = Math.abs(e.x) + Math.abs(e.y) < .5 ? '' : `${e.x.toFixed(1)}px ${e.y.toFixed(1)}px`;
+    }
+  }
   // Agentes que esta ventana nunca había visto (uno recién añadido en la configuración) nacen del núcleo. La primera vez, solo se anotan.
   const vistos = ls.get('lince.agentes-vistos'), ids = [...M.nodos.keys()];
   if (Array.isArray(vistos)) for (const id of ids) if (!vistos.includes(id)) M.nacer(id);
   ls.set('lince.agentes-vistos', [...new Set([...(Array.isArray(vistos) ? vistos : []), ...ids])]);
   M.ok = true;
+  if (activa) { M.cambiarSesion(); repintarNodos(); } // la pestaña se eligió antes de que existiera la escena
   const base3d = {THREE, CSS2DObject, scene, camera, renderer, controls, M, h, contenedor: cont, reducir: () => reducir,
     prefs: () => ({calidad: PREFS?.apariencia.constelacion_calidad ?? 3, max: PREFS?.apariencia.constelacion_max_nodos ?? 0, girar: PREFS?.apariencia.constelacion_girar ?? true})};
-  CONST = crearArchivos({...base3d, sesion: () => activa?.id, tocadosHoy, puedeEnlazar: () => true, alElegir: mostrarEnArbol, leer: abrirNota, adjuntar: adjuntarRuta, accionesNota: botonHistorial});
+  CONST = crearArchivos({...base3d, sesion: () => activa?.id, tocadosHoy, puedeEnlazar: () => true, elegirCarpeta: alElegir => modalNueva({elegir: alElegir, titulo: 'Raíz del cerebro de archivos'}), alElegir: mostrarEnArbol, leer: abrirNota, adjuntar: adjuntarRuta, accionesNota: botonHistorial});
   MEMO = crearArchivos({...base3d, sector: 'memoria', origen: ORIGEN_MEMORIA, paleta: PALETA_MEMORIA, piel: [.82, .6, .45], sesion: () => activa?.id,
     url: ses => `/api/sesiones/${ses}/constelacion/memoria`,
     leer: (ruta, nom) => abrirDoc(nom, ruta), leerTexto: (titulo, texto) => mostrarDoc('texto', titulo, '', Promise.resolve(texto)), adjuntar: adjuntarRuta,
     irAConversacion: id => alLlegar('historial', () => EPIS.enfocarConversacion(id)),
     irAArchivo: nom => alLlegar('archivos', () => { if (!CONST.buscarTexto(nom.split(/[\\/]/).pop())) avisoFlotante(`«${nom}» no está en el cerebro de Archivos.`); })});
-  EPIS = crearHistorial({...base3d, abrirConversacion, exportar, verArchivos});
+  EPIS = crearHistorial({...base3d, abrirConversacion, exportar, verArchivos, alCambiarHistorial: () => cargarHistorial()});
   HERR = crearHerramientas({...base3d, nombreAgente: nombre, colorAgente: id => colorOk(cfg.porId.get(id)?.color)});
+  // Grupos de sistemas agénticos (v29): sus miembros se juntan en un anillo propio, envueltos en una nebulosa de su color.
+  const nebGrupos = new THREE.Group(); scene.add(nebGrupos);
+  const soltarNebulosas = () => nebGrupos.children.slice().forEach(o => { o.traverse(x => { if (x.isCSS2DObject) x.element.remove(); x.material?.dispose(); }); o.removeFromParent(); });
+  function agrupar(lista) {
+    const {lista: gs, de} = AG.grupos(), vistos = lista.filter(s => s.pos && (s.fase !== 'archivado' || AG.verArchivados()));
+    soltarNebulosas();
+    const salida = lista.map(s => ({...s}));
+    gs.forEach((g, gi) => {
+      const miembros = salida.filter(s => de[s.id] === g.id && vistos.some(v => v.id === s.id)).sort((a, b) => a.id.localeCompare(b.id));
+      if (!miembros.length) return;
+      // Ancla: el rumbo del primer miembro, más afuera que los sueltos (2400–3300) para no chocar con ellos.
+      const a0 = Math.atan2(miembros[0].pos[2], miembros[0].pos[0]) + gi * .9, n = miembros.length;
+      const centro = new THREE.Vector3(Math.cos(a0) * 4400, 0, Math.sin(a0) * 4400);
+      const r = n === 1 ? 0 : 600 / Math.sin(Math.PI / n); // ~1200 entre vecinos: cerca, sin tocarse
+      miembros.forEach((s, i) => { const q = i / n * 6.2832; s.pos = [centro.x + Math.cos(q) * r, -60 + (i % 2) * 90, centro.z + Math.sin(q) * r]; });
+      const color = new THREE.Color(g.color), ext = r + 750;
+      for (const [x, y, z, k, o] of [[0, 0, 0, 2.6, .26], [-.45, -.08, .3, 1.7, .16], [.5, .06, -.35, 1.6, .15], [.1, .12, .55, 1.3, .12]]) {
+        const sp = halo(color, ext * k, o); sp.position.set(centro.x + x * ext, y * ext, centro.z + z * ext); sp.renderOrder = -6; nebGrupos.add(sp);
+      }
+      const et = h('div', {class: 'grupo3d', text: g.nombre}); et.style.color = g.color;
+      // El nombre va bajo el plano del grupo: la cámara mira desde arriba, así queda debajo de las etiquetas de sus sistemas.
+      const lab = new CSS2DObject(et); lab.position.set(centro.x, -650, centro.z); nebGrupos.add(lab);
+    });
+    M.efectos.grupos = gs.length;
+    return salida;
+  }
   AG.alCambiar(lista => {
-    hijos.actualizar(lista);
+    hijos.actualizar(agrupar(lista));
     // Los hijos están lejos: solo entonces hace falta ver más allá.
     const far = hijos.ids().length ? 20000 : 9000;
     if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); }
@@ -926,7 +1199,7 @@ function pintarNodo(id) {
   n.label.dataset.e = clave;
   n.label.style.setProperty('--c', colorTxt);
   const nn = n.label.querySelector('.nn'), nm = n.label.querySelector('.nm');
-  if (nn) nn.textContent = a.nombre;
+  if (nn) nn.textContent = id === cfg.director && sesiones.size > 1 ? activa.nombre : a.nombre; // con varias pestañas, cada director lleva el nombre de su chat
   if (nm) nm.textContent = modeloTxt;
   n.label.querySelector('.ne').textContent = texto;
   // la etiqueta visible es nombre, modelo y estado; los avisos quedan en el tooltip y en el inspector
@@ -953,6 +1226,10 @@ function setEstado(id, e, ts) {
     S.sucio = true;
   }
   if (esActiva()) { pintarNodo(id); if (S.sel === id) pintarCabInsp(); pintarCola(); }
+  else if (M.ok) { // otra pestaña: su sistema también muestra quién trabaja
+    const o = [...sesiones.values()].find(x => x.S === S), nd = o && M.solDeSesion(o.id)?.nodos.get(id);
+    if (nd && cfg.porId.get(id)?.activo !== false) { nd.estado = e; nd.label.querySelector('.ne').textContent = msgEstado(e)[0]; }
+  }
 }
 
 /* ---------- MCP integrado ---------- */
@@ -1003,7 +1280,7 @@ function sinapsis(agente, srv) {
     it.li.classList.add('uso'); clearTimeout(it.t); it.t = setTimeout(() => it.li.classList.remove('uso'), 1500);
   }
   if (reducir || !it || !moduloVisible('mcp')) return;
-  const a = $('nb-' + agente)?.getBoundingClientRect(), b = it.li.getBoundingClientRect();
+  const a = (M.nodos?.get(agente)?.label ?? $('nb-' + agente))?.getBoundingClientRect(), b = it.li.getBoundingClientRect();
   if (!a) return;
   const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2, x2 = b.left + 14, y2 = b.top + b.height / 2;
   const p = s('path', {d: `M${x1} ${y1} Q${(x1 + x2) / 2} ${Math.min(y1, y2) - 70} ${x2} ${y2}`, class: 'syn'}, $('sinapsis'));
@@ -1351,7 +1628,7 @@ function addChat(e, vivo) {
   const quien = {usuario: 'Tú', director: 'Director', sistema: 'Sistema'}[de];
   const cabNombre = h('span', {text: e.guia ? 'Tú · guiando' : quien});
   if (de === 'director' && e.modelo) cabNombre.append(h('span', {class: 'dir-mod-tag', text: `· ${e.modelo}`}));
-  const m = h('article', {class: 'msg ' + de + (vivo && !reducir ? ' entra' : '')}, h('div', {class: 'quien'}, cabNombre, h('time', {text: hora(e.ts)})));
+  const m = h('article', {class: 'msg ' + de + (vivo && !reducir ? ' entra' : ''), ...(de === 'director' ? {'data-agente': cfg.director} : {})}, h('div', {class: 'quien'}, cabNombre, h('time', {text: hora(e.ts)})));
   const final = e.texto ?? '';
   // Los avisos del sistema traen stderr: van como texto plano para no deformarlos.
   if (final) m.append(de === 'sistema' ? h('p', {class: 'txt', text: final}) : md(final, vivo && !reducir));
@@ -1426,7 +1703,7 @@ function desplegar(el, agente) {
     {duration: 300, easing: 'cubic-bezier(.2,.8,.2,1)'}).finished.then(fin, fin);
 }
 function crearTarjeta(o, vivo) {
-  const el = h('article', {class: 'llamada' + (vivo && !reducir ? ' entra' : ''), 'data-orden': String(o.id)});
+  const el = h('article', {class: 'llamada' + (vivo && !reducir ? ' entra' : ''), 'data-orden': String(o.id), 'data-agente': o.para});
   el.style.setProperty('--c', colorOk(cfg.porId.get(o.para)?.color));
   const abrir = () => cfg.porId.has(o.para) && abrirInspector(o.para, o.id);
   el.append(
@@ -1802,9 +2079,31 @@ function pintarCabInsp() {
   pw.textContent = a.activo ? 'Apagar' : 'Encender'; pw.dataset.e = a.activo ? 'on' : 'off'; pw.title = a.activo ? 'Apagar este agente: el Director dejará de verlo' : 'Encender este agente';
   $('i-nom').textContent = a.nombre; $('i-nom').style.setProperty('--c', colorOk(a.color));
   $('i-mod').textContent = `${a.modelo} · ${a.rol || (a.id === cfg.director ? 'orquesta y responde' : '')}`;
+  pintarLlm(a);
   const e = S.sel === 'dev' ? ({arrancando: 'pensando', listo: 'listo', caido: 'fallo'}[S.dev?.estado] ?? 'inactivo') : (S.est.get(S.sel) ?? 'inactivo');
   p.hidden = false; p.textContent = e.replace('_', ' '); p.dataset.e = e;
 }
+/** Selector de LLM del orbe abierto: los modelos del catálogo (el Director, solo los que pueden dirigir). */
+function pintarLlm(a) {
+  const sel = $('i-llm'), puesto = S.sel !== 'dev' && cfg.porId.has(a.id);
+  sel.hidden = !puesto || !cfg.modelos.length;
+  if (sel.hidden || document.activeElement === sel) return;
+  const opciones = cfg.modelos.filter(m => a.id !== cfg.director || m.puede_dirigir)
+    .map(m => h('option', {value: m.id, text: `${m.etiqueta || m.nombre || m.id}${m.sin_cuota ? ' · sin cuota' : ''}`}));
+  if (!a.modelo_id) opciones.unshift(h('option', {value: '', text: `${a.modelo} (comando propio)`}));
+  sel.replaceChildren(...opciones);
+  sel.value = a.modelo_id ?? '';
+}
+$('i-llm').addEventListener('change', async ev => {
+  const sel = ev.currentTarget, a = cfg.porId.get(S.sel); if (!a || !sel.value) return;
+  try {
+    const r = await fetch(`/api/config/puestos/${encodeURIComponent(a.id)}/modelo`, {method: 'PUT', headers: {'content-type': 'application/json'}, body: JSON.stringify({modelo_id: sel.value})});
+    if (!r.ok) { avisoFlotante(await r.text(), true); sel.value = a.modelo_id ?? ''; return; }
+    avisoFlotante(`«${a.nombre}» ahora usa ${sel.selectedOptions[0]?.textContent ?? sel.value}`);
+    sel.blur();
+    await refrescarEquipo({t: 'equipo_actualizado', puesto: a.id});
+  } catch { avisoFlotante('No se pudo cambiar el modelo: sin conexión con Lince', true); }
+});
 function vistaCodigo(texto) {
   const lineas = texto.replace(/\r\n?/g, '\n').split('\n'); if (lineas.at(-1) === '') lineas.pop();
   const tope = lineas.slice(0, 20000);
@@ -2193,9 +2492,10 @@ async function abrirConversacion(id) {
     }
     if (activa?.id === d.quita) activa = null;
   }
-  const o = añadirSesion(v);
+  const nueva = !sesiones.has(v.id), o = añadirSesion(v);
   o.conversacion = v.conversacion;
   activar(o.id);
+  if (nueva) M.nacerSesion?.(o.id); // su sistema director nace al llegar la cámara
   destello(o.id);
   setTimeout(cargarHistorial, 300);
 }
@@ -2240,10 +2540,15 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
         if (esActiva()) msgs.querySelector('.interrumpida')?.remove();
         break;
       case 'estado':
+        if (vivo && esActiva() && M.ok && e.agente === cfg.director) { // larga exposición: la placa abarca un turno del director
+          const antes = S.est.get(cfg.director);
+          if (e.estado === 'pensando' && antes !== 'pensando') VIS?.turnoEmpieza();
+          else if (e.estado === 'inactivo' && antes !== 'inactivo') VIS?.turnoTermina();
+        }
         if (cfg.porId.has(e.agente)) setEstado(e.agente, e.estado, e.ts);
         if (e.agente === cfg.director && ['inactivo', 'fallo', 'necesita_ayuda'].includes(e.estado)) parcial('');
         actualizarTab(o); break;
-      case 'chat_delta': parcial(e.texto); break;
+      case 'chat_delta': parcial(e.texto); if (vivo && esActiva() && M.ok) VIS?.texto(cfg.director, e.texto); break;
       case 'cola': S.cola = e.cola; if (esActiva()) pintarCola(); break;
       case 'chat':
         if (e.de === 'director') parcial('');
@@ -2260,6 +2565,7 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
           addLog(e.para, {ts: e.ts, k: 'orden', texto: e.texto});
           S.enVuelo.set(e.para, (S.enVuelo.get(e.para) ?? 0) + 1); vuelo(e.para);
           if (vivo) pulso3d(e.para, AMBAR, false, e.texto.trim().split(/\s+/).slice(0, 3).join(' ').slice(0, 28));
+          if (vivo && esActiva() && M.ok) VIS?.trazo(e.para, AMBAR);
         }
         break;
       }
@@ -2273,6 +2579,7 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
           addLog(e.de, {ts: e.ts, k: 'res', ok: e.ok, texto: e.resumen});
           if (vivo) {
             pulso3d(e.de, e.ok ? CIAN : BERM, true, '', !e.ok);
+            if (esActiva() && M.ok) { VIS?.trazo(e.de, e.ok ? CIAN : BERM); VIS?.resultado(e.de, {ok: e.ok, texto: e.resumen || e.texto, orden: e.orden_id}); VIS?.apagarHuellas(e.de); VIS?.diff(e.de, e.cambios); }
             if (esActiva()) { recargarMemoria(); if ((e.escribe && e.ok) || e.cambios) setTimeout(cargarCambios, 600); }
           }
         }
@@ -2280,14 +2587,14 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
       }
       case 'log': {
         addLog(e.agente, {ts: e.ts, k: 'log', texto: e.texto});
-        if (vivo && esActiva() && M.ok) M.escribe(e.agente);
+        if (vivo && esActiva() && M.ok) { M.escribe(e.agente); VIS?.texto(e.agente, e.texto); }
         const o = S.ordenes.get(e.orden_id);
         if (o) { o.lineas.push(e.texto); if (o.lineas.length > MAX_LINEAS) o.lineas.shift(); o.n++; refrescarTarjeta(o.id, vivo); }
         break;
       }
       case 'herramienta': {
         addLog(e.agente, {ts: e.ts, k: 'tool', nombre: e.nombre, texto: e.detalle});
-        if (vivo && esActiva() && M.ok) M.escribe(e.agente);
+        if (vivo && esActiva() && M.ok) { M.escribe(e.agente); VIS?.herramienta(e.agente, e.nombre); }
         const o = S.ordenes.get(e.orden_id);
         if (o && o.tools.length < MAX_TOOLS) { o.tools.push({nombre: e.nombre, detalle: e.detalle ?? ''}); refrescarTarjeta(o.id, vivo); }
         const m = /^mcp__(.+?)__/.exec(e.nombre);
@@ -2342,6 +2649,7 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
           const abs = /^([a-z]:|\\\\)/i.test(e.ruta) ? e.ruta : `${o.carpeta}\\${e.ruta}`;
           CONST?.tocado(abs);
           if ((e.accion ?? e.toque.tipo) === 'consultado') CONST?.sinapsis(abs); // lectura: rayo hasta la estrella (v27)
+          else if (M.nivel() > 1) CONST?.impacto?.(abs); // edición: hilos hacia las notas enlazadas (v30); no en gráficos bajos
         }
         if (vivo && esActiva() && S.vista) recargarVista(e.ruta);
         S.toques.set(e.ruta.toLowerCase(), {...e.toque, ruta: e.ruta});
@@ -2486,7 +2794,9 @@ function añadirSesion(v) {
 function activar(id) {
   const o = sesiones.get(id); if (!o) return;
   activa = o; S = o.S; ls.set('lince.activa', id);
+  if (M.ok) M.cambiarSesion(); // antes de repintar: los nodos que se pintan son los del sistema de esta pestaña
   renderTabs(); reconstruir();
+  if (moduloVisible('agentes')) AG.pintar(); // la lista de directores marca la pestaña visible
   if (M.ok && M.sector === 'archivos' && CONST?.estado.alcance === 'pestana') CONST.cargar();
   if (M.ok && M.sector === 'memoria') MEMO.cargar();
 }
@@ -2521,7 +2831,7 @@ async function cerrarSesion(o, forzar = false) {
     if (r.ok) { const n = añadirSesion(await r.json()); activar(n.id); }
     return;
   }
-  if (activa === o) activar([...sesiones.keys()].at(-1)); else renderTabs();
+  if (activa === o) activar([...sesiones.keys()].at(-1)); else { renderTabs(); if (M.ok) M.cambiarSesion(); if (moduloVisible('agentes')) AG.pintar(); }
 }
 /** La carpeta de la pestaña contiene a Lince: los agentes verían su código y la guarda revertiría lo que cambien otros programas. */
 const carpetasAceptadas = () => new Set(ls.get('lince.carpetas-con-lince') ?? []);
@@ -2550,6 +2860,7 @@ async function avisoCarpetaLince(o, forzar = false) {
   if (!r.ok) throw new Error(await r.text());
   const o = añadirSesion(await r.json());
   activar(o.id);
+  if (M.ok) M.nacerSesion(o.id); // nace su sistema: el director se enciende y su equipo sale del núcleo
   avisoCarpetaLince(o);
   return o;
 }
@@ -2583,12 +2894,13 @@ function confirmar(titulo, texto, etiqueta) {
     });
   });
 }
-function modalNueva() {
-  abrirModal('Nueva sesión', (caja, cerrar) => {
+/** Sin elegir: nueva sesión. Con elegir(ruta): solo el explorador, para escoger una carpeta (p. ej. la raíz del cerebro). */
+function modalNueva({elegir, titulo = 'Elegir carpeta'} = {}) {
+  abrirModal(elegir ? titulo : 'Nueva sesión', (caja, cerrar) => {
     const tabs = h('div', {class: 'm-tabs', role: 'tablist'});
     const bAbrir = h('button', {role: 'tab', type: 'button', 'aria-selected': 'true', text: 'Abrir carpeta existente'});
     const bNuevo = h('button', {role: 'tab', type: 'button', 'aria-selected': 'false', text: 'Nuevo proyecto'});
-    tabs.append(bAbrir, bNuevo);
+    tabs.append(bAbrir, bNuevo); tabs.hidden = !!elegir;
     const panelAbrir = h('div', {class: 'cuerpo'}), panelNuevo = h('div', {class: 'cuerpo'});
     panelNuevo.hidden = true;
     const pie = h('footer');
@@ -2601,12 +2913,16 @@ function modalNueva() {
     const campo = h('input', {type: 'text', 'aria-label': 'Ruta de la carpeta', placeholder: 'Pega o escribe una ruta y pulsa Ir'});
     const ir = h('button', {class: 'btn', type: 'button', text: 'Ir'});
     panelAbrir.append(atajos, crumb, lista, h('div', {class: 'fila'}, campo, ir), err);
-    const bAbrirAqui = h('button', {class: 'btn pri', type: 'button', text: 'Abrir esta carpeta'});
+    const bAbrirAqui = h('button', {class: 'btn pri', type: 'button', text: elegir ? 'Usar esta carpeta' : 'Abrir esta carpeta'});
+    let ultimo = 0; // solo vale la última lista pedida: una respuesta atrasada no pisa la ruta que escribiste
     async function listar(ruta) {
+      const yo = ++ultimo;
       err.textContent = '';
       const r = await fetch('/api/fs/listar' + (ruta ? '?ruta=' + encodeURIComponent(ruta) : ''));
+      if (yo !== ultimo) return;
       if (!r.ok) { err.textContent = await r.text(); return; }
       const d = await r.json();
+      if (yo !== ultimo) return;
       actual = d.ruta; campo.value = d.ruta; bAbrirAqui.disabled = !d.ruta;
       crumb.replaceChildren(h('button', {type: 'button', text: 'Este equipo', onclick: () => listar('')}));
       if (d.ruta) {
@@ -2627,11 +2943,12 @@ function modalNueva() {
         onclick: () => listar(c.ruta), ondblclick: () => abrirCarpeta(c.ruta)})));
     }
     async function abrirCarpeta(ruta) {
+      if (elegir) { cerrar(); elegir(ruta); return; }
       try { await crearSesion(ruta); cerrar(); } catch (e) { err.textContent = String(e.message ?? e); }
     }
     ir.addEventListener('click', () => listar(campo.value.trim()));
     campo.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); listar(campo.value.trim()); } });
-    bAbrirAqui.addEventListener('click', () => actual && abrirCarpeta(actual));
+    bAbrirAqui.addEventListener('click', () => { const r = campo.value.trim() || actual; if (r) abrirCarpeta(r); }); // lo escrito vale aunque no hayas pulsado Ir
 
     /* --- nuevo proyecto --- */
     const errN = h('div', {class: 'error-m', role: 'alert'});
@@ -2662,17 +2979,17 @@ function modalNueva() {
       (abrir ? campo : nom).focus();
     };
     bAbrir.addEventListener('click', () => modo(true)); bNuevo.addEventListener('click', () => modo(false));
-    modo(true); listar('');
+    modo(true); listar(elegir ? (activa?.carpeta ?? '') : '');
   });
 }
-$('nueva').addEventListener('click', modalNueva);
+$('nueva').addEventListener('click', () => modalNueva());
 
 /* ---------- menú ⋯ ---------- */
 function cerrarMenu() { $('menu').hidden = true; $('btn-menu').setAttribute('aria-expanded', 'false'); }
 $('btn-menu').addEventListener('click', e => { e.stopPropagation(); const a = $('menu').hidden; $('menu').hidden = !a; $('btn-menu').setAttribute('aria-expanded', String(a)); });
 document.addEventListener('click', e => { if (!e.target.closest('.menu-wrap')) cerrarMenu(); });
 $('reset-layout').addEventListener('click', () => { restablecerDisposicion(); cerrarMenu(); });
-$('btn-solo').addEventListener('click', () => setSolo(true));
+$('btn-solo').addEventListener('click', () => setSolo(!esSolo()));
 $('volver3d').addEventListener('click', () => setSolo(false));
 
 /* ---------- entrada y atajos ---------- */
@@ -2715,6 +3032,7 @@ async function enviar(guiar = false) {
   if (!texto || !activa) return;
   t.value = '';
   verBorrador(false);
+  if (M.ok) M.principal?.oir?.(); // el director recibe el mensaje: onda (v30)
   const rutas = [...S.rutas].filter(r => texto.includes(r));
   S.rutas.clear();
   const r = await fetch(url('/mensaje'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({texto, rutas, modo: guiar ? 'guiar' : 'encolar'})});
@@ -2724,6 +3042,7 @@ $('form').addEventListener('submit', e => { e.preventDefault(); enviar(); });
 $('guiar').addEventListener('click', () => enviar(true));
 // Antes que el Enter de enviar: con la lista de notas abierta, Enter elige la nota.
 notasEnChat({campo: $('txt'), h, buscar: q => fetch('/api/constelacion/notas?q=' + encodeURIComponent(q)).then(r => r.json())});
+$('txt').addEventListener('input', () => { if (M.ok) M.tecla = M.t; }); // el director late con cada tecla (v30)
 $('txt').addEventListener('keydown', e => {
   if (e.key !== 'Enter') return;
   const guiar = e.shiftKey && (e.ctrlKey || e.metaKey);
@@ -2932,7 +3251,7 @@ const limpioItem = i => ({selector: String(i.selector ?? ''), tag: String(i.tag 
 function urlReal() { try { return new URL(S.dev.url).origin + (S.devPath || '/'); } catch (e) { return S.dev?.url ?? ''; } }
 function lineaAlDirector() {
   if (reducir || esSolo()) return;
-  const a = pvFrame().getBoundingClientRect(), b = $('nb-' + cfg.director)?.getBoundingClientRect();
+  const a = pvFrame().getBoundingClientRect(), b = (M.nucleo?.label ?? $('nb-' + cfg.director))?.getBoundingClientRect();
   if (!b || !a.width) return;
   const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2, x2 = b.left + b.width / 2, y2 = b.top + b.height / 2;
   const p = s('path', {d: `M${x1} ${y1} Q${(x1 + x2) / 2} ${Math.min(y1, y2) - 90} ${x2} ${y2}`, class: 'syn amb'}, $('sinapsis'));
@@ -3016,7 +3335,7 @@ addEventListener('focus', async () => {
   try { const w = (await (await fetch('/api/windows-reduce')).json()).reduce; if (w !== winReduce) { winReduce = w; fijarMovimiento(); } } catch { /* sin dato: se queda como está */ }
 });
 function aplicarPrefs(p, atajos) { // eslint: M ya existe cuando se llama (arranque)
-  PREFS = p; if (atajos) ATAJOS = atajos;
+  PREFS = p; if (atajos) ATAJOS = {...ATAJOS, ...atajos}; // los que el servidor aún no conoce (p. ej. recorrido) quedan con su valor por defecto
   const a = p.apariencia;
   fijarMovimiento();
   M.vel = a.velocidad_orbitas; M.autoRot = a.auto_rotacion;
@@ -3223,7 +3542,10 @@ async function alternarPuesto(id, activo, forzar = false) {
 function menuOrbe(id, x, y) {
   const a = cfg.porId.get(id), m = $('menu-orbe'); if (!a || !m) return;
   const op = (texto, f) => h('button', {type: 'button', role: 'menuitem', text: texto, onclick: () => { cerrarMenuOrbe(); f(); }});
-  m.replaceChildren(h('div', {class: 'dir-sec', text: a.nombre}), op('Abrir inspector', () => abrirInspector(id)), op(a.activo ? 'Apagar' : 'Encender', () => alternarPuesto(id, !a.activo)));
+  m.replaceChildren(...[h('div', {class: 'dir-sec', text: a.nombre}), op('Abrir inspector', () => abrirInspector(id)),
+    id === cfg.director ? null : op(a.activo ? 'Apagar' : 'Encender', () => alternarPuesto(id, !a.activo)),
+    op('Agregar agente o LLM…', () => abrirConfiguracion('agentes'))].filter(Boolean)); // el equipo se edita aunque el sistema ya esté formado
+
   m.hidden = false;
   m.style.left = Math.min(x, innerWidth - 200) + 'px'; m.style.top = Math.min(y, innerHeight - 130) + 'px';
   m.querySelector('button')?.focus();
@@ -3402,8 +3724,14 @@ function crearAnillo(tam) {
   return svg;
 }
 /** Cambia el anillo en el sitio (así la transición CSS anima el llenado). */
+/** [aro exterior, aro interior]: la semana siempre afuera y la ventana corta (5 h) adentro; sin semana, la más usada afuera. */
+const esSemanal = v => /^semana/i.test(v.id) || /^semana/i.test(v.etiqueta ?? '');
+function arosDe(c) {
+  const v = porPresion(c), sem = v.filter(esSemanal), corta = v.filter(w => !esSemanal(w));
+  return sem.length ? [sem[0], corta[0]] : [corta[0], corta[1]];
+}
 function pintarAnillo(svg, c) {
-  const v = porPresion(c);
+  const v = arosDe(c);
   ['ext', 'int'].forEach((cual, i) => {
     const arco = svg.querySelector(`.arco.${cual}`), w = v[i];
     svg.querySelector(`.pista.${cual}`).style.display = i && !w ? 'none' : '';
@@ -3430,7 +3758,7 @@ function iconosAMostrar() {
 }
 const textoSaldo = c => `${PROV[c.proveedor][0]} · ${c.nombre}. ${lineasSaldo(c).join('. ')}`;
 /** Qué mide el anillo: se repite en el rótulo de cada ícono y en la leyenda del tooltip. */
-const LEYENDA_ANILLO = 'Anillo: aro exterior = la ventana más usada, interior = la siguiente; más cálido = menos cuota. La letra es la inicial de la cuenta; en DeepSeek el aro marca lo que queda.';
+const LEYENDA_ANILLO = 'Anillo: aro exterior = la semana, interior = la sesión de 5 h; más cálido = menos cuota. La letra es la inicial de la cuenta; en DeepSeek el aro marca lo que queda.';
 /** Proveedor completo, cuenta, cuota o saldo y significado del anillo, en una sola frase. */
 function rotuloIcono(it) {
   if (it.cuentas.length === 1) return `${textoSaldo(it.cuenta)} ${LEYENDA_ANILLO}`;
@@ -3639,7 +3967,7 @@ async function abrirAsistente() {
   m.abrirAsistente({h, abrirModal, abrirConfiguracion});
 }
 fetch('/api/asistente').then(r => r.json()).then(d => { if (d.pendiente) { fetch('/api/asistente', {method: 'POST'}); abrirAsistente(); } }).catch(e => console.warn('sin asistente', e));
-window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota };
+window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, crearSesion, activar, cerrarSesion,get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota, abrirInspector };
 window.__carga?.paso('conectando agentes…');
 for (const v of await (await fetch('/api/sesiones')).json()) añadirSesion(v);
 const ultima = ls.get('lince.activa');

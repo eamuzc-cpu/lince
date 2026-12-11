@@ -17,6 +17,16 @@ use std::{
 
 const VIGENCIA_CODIGO: Duration = Duration::from_secs(120);
 pub const COOKIE: &str = "lince_disp";
+/// Un token que no se usa en 90 días deja de valer (cada uso lo renueva); la cookie dura lo mismo.
+pub const CADUCA_S: u64 = 90 * 24 * 3600;
+/// Emparejar: tras 5 códigos malos en un minuto no se prueba otro hasta que pase la ventana.
+const MAX_FALLOS: u32 = 5;
+const VENTANA_FALLOS: Duration = Duration::from_secs(60);
+
+/// La cookie del dispositivo: `HttpOnly; Secure; SameSite=Strict`, con la misma vida que el token.
+pub fn cookie_de(token: &str) -> String {
+    format!("{COOKIE}={token}; Path=/; Max-Age={CADUCA_S}; HttpOnly; Secure; SameSite=Strict")
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Dispositivo {
@@ -47,6 +57,8 @@ pub struct Remoto {
     ruta: PathBuf,
     datos: Mutex<Datos>,
     codigo: Mutex<Option<(String, Instant)>>,
+    /// Inicio de la ventana y cuántos códigos malos van en ella.
+    fallos: Mutex<(Option<Instant>, u32)>,
     pub diag: Mutex<Diagnostico>,
     pub cli: Cli,
 }
@@ -108,7 +120,7 @@ impl Remoto {
             }),
             Err(_) => Datos::default(), // aún no existe
         };
-        Self { ruta, datos: Mutex::new(datos), codigo: Mutex::default(), diag: Mutex::default(), cli }
+        Self { ruta, datos: Mutex::new(datos), codigo: Mutex::default(), fallos: Mutex::default(), diag: Mutex::default(), cli }
     }
 
     pub fn datos(&self) -> Datos {
@@ -165,16 +177,36 @@ impl Remoto {
         Ok(c)
     }
 
+    /// ¿Se gastaron los intentos de emparejar de este minuto? (Todos los intentos vienen de la tailnet: la cuenta es global.)
+    pub fn bloqueado(&self) -> bool {
+        let f = self.fallos.lock().unwrap_or_else(PoisonError::into_inner);
+        f.1 >= MAX_FALLOS && f.0.is_some_and(|t| t.elapsed() < VENTANA_FALLOS)
+    }
+
+    fn anotar_fallo(&self) {
+        let mut f = self.fallos.lock().unwrap_or_else(PoisonError::into_inner);
+        if f.0.is_none_or(|t| t.elapsed() >= VENTANA_FALLOS) {
+            *f = (Some(Instant::now()), 0);
+        }
+        f.1 += 1;
+    }
+
     /// Cambia un código vigente por un token nuevo. `None`: código equivocado, usado o vencido.
     pub fn canjear(&self, codigo: &str, nombre: &str, modelo: &str) -> Option<String> {
+        if self.bloqueado() {
+            return None;
+        }
         {
             let mut c = self.codigo.lock().unwrap_or_else(PoisonError::into_inner);
             let sirve = c.as_ref().is_some_and(|(v, hasta)| igual_en_tiempo_constante(v, codigo) && Instant::now() < *hasta);
             if !sirve {
+                drop(c);
+                self.anotar_fallo();
                 return None;
             }
             *c = None;
         }
+        *self.fallos.lock().unwrap_or_else(PoisonError::into_inner) = (None, 0);
         let (token, id) = (aleatorio(32).ok()?, aleatorio(6).ok()?);
         let ahora = crate::memoria::unix_secs();
         let nombre = Some(limpio(nombre)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Teléfono".into());
@@ -193,6 +225,9 @@ impl Remoto {
         let h = huella(token);
         let (id, visto) = self.datos.lock().unwrap_or_else(PoisonError::into_inner).dispositivos.iter().find(|d| d.hash == h).map(|d| (d.id.clone(), d.visto))?;
         let ahora = crate::memoria::unix_secs();
+        if ahora.saturating_sub(visto) > CADUCA_S {
+            return None; // sin usar en 90 días: hay que volver a vincular
+        }
         if ahora.saturating_sub(visto) > 60
             && let Err(e) = self.cambiar(|x| x.dispositivos.iter_mut().filter(|d| d.id == id).for_each(|d| d.visto = ahora))
         {
@@ -296,7 +331,19 @@ const REMOTAS: &[(&str, &str)] = &[
     ("PUT", "/api/config/puestos/{id}/activo"), // apagar o encender un agente es seguro
     ("PUT", "/api/director/modelo"),
     ("PUT", "/api/sesiones/{id}/director"),
+    // v28: los sistemas, por rutas propias (resumen recortado, y solo estas acciones). `/api/sistemas/{id}/{accion}` sigue fuera:
+    // ese patrón es uno solo y abriría «revertir», «archivar» y las ediciones de definición.
+    ("GET", "/api/movil/sistemas"),
+    ("GET", "/api/movil/sistemas/{id}"),
+    ("POST", "/api/movil/sistemas/{id}/{accion}"),
 ];
+
+/// Lo que el teléfono puede pedirle a un sistema. «Revertir», «archivar», borrar y editar su definición se quedan en el PC.
+pub const ACCIONES_SISTEMA: [&str; 6] = ["pausar", "reanudar", "apagar", "aprobar", "rechazar", "tarea"];
+
+pub fn accion_sistema_permitida(accion: &str) -> bool {
+    ACCIONES_SISTEMA.contains(&accion)
+}
 
 #[cfg(test)]
 pub fn patrones_remotos(metodo: &str) -> Vec<&'static str> {
@@ -333,6 +380,7 @@ pub async fn puerta(State(p): State<Puerta>, mut req: Request, next: Next) -> Re
     let (host, origen) = (cabecera(h, "host").to_ascii_lowercase(), h.get(header::ORIGIN).map(|o| o.to_str().unwrap_or("?").to_ascii_lowercase()));
     let local = es_loopback(&host, p.puerto);
     let cambia = req.method() != Method::GET;
+    let mut renovar: Option<String> = None;
     if !es_remota(h, p.puerto) {
         // El JS de la app en la vista previa (otro origen) no puede mandar mensajes ni arrancar procesos.
         if cambia && origen.is_some_and(|o| o != format!("http://127.0.0.1:{}", p.puerto) && o != format!("http://localhost:{}", p.puerto)) {
@@ -340,7 +388,8 @@ pub async fn puerta(State(p): State<Puerta>, mut req: Request, next: Next) -> Re
         }
     } else {
         if !p.remoto.activo() {
-            return prohibido("host no permitido");
+            // 503 y no 403: la app distingue «apagado desde el PC» (reintenta) de «revocado» (401).
+            return (StatusCode::SERVICE_UNAVAILABLE, "acceso móvil apagado").into_response();
         }
         let dns = p.remoto.dns();
         let tailnet = !dns.is_empty() && (host == dns || host == format!("{dns}:443"));
@@ -358,10 +407,17 @@ pub async fn puerta(State(p): State<Puerta>, mut req: Request, next: Next) -> Re
             if !permitida_remota(req.method(), &patron) {
                 return prohibido("no disponible desde el móvil");
             }
+            // Caducidad deslizante: abrir la app renueva la cookie otros 90 días.
+            if patron == "/movil" {
+                renovar = token_de(req.headers()).map(cookie_de);
+            }
             req.extensions_mut().insert(ClienteRemoto(id));
         }
     }
     let mut r = next.run(req).await;
+    if let Some(c) = renovar.and_then(|c| HeaderValue::from_str(&c).ok()) {
+        r.headers_mut().append(header::SET_COOKIE, c);
+    }
     // La UI se edita a menudo y va embebida: que el navegador no la guarde.
     r.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     r

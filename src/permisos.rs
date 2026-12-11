@@ -49,7 +49,10 @@ pub fn restringir(args: &mut Vec<String>, cfg: &AgenteCfg) {
     if cfg.formato == Formato::ClaudeStream {
         // El Director Claude ya va sin herramientas (`--tools ""`) y se marca solo_lectura al resolver su modelo (v16): en `plan`
         // Claude se pone a «planear» y contesta que no puede editar. Él delega, así que va en `dontAsk`; los demás, en `plan`.
-        fijar(args, "--permission-mode", if cfg.es_director || cfg.id == "director" { "dontAsk" } else { "plan" }, args.len());
+        // Con MCP también `dontAsk`: `plan` bloquea toda herramienta MCP aunque esté en --allowedTools (comprobado con la CLI);
+        // la escritura sigue cerrada por la lista de prohibidas de abajo.
+        let sin_plan = cfg.es_director || cfg.id == "director" || !cfg.mcp.is_empty();
+        fijar(args, "--permission-mode", if sin_plan { "dontAsk" } else { "plan" }, args.len());
         let actual = args.iter().position(|a| a == "--disallowedTools").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
         let mut lista: Vec<&str> = actual.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
         for h in PROHIBIDAS {

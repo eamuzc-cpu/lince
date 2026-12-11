@@ -415,5 +415,5 @@ class EnlaceTest {
     @Test
     fun laCookieDelWebViewDuraUnAnoYEsCerrada() {
         val c = Enlace.cookie("ab".repeat(32))
-        for (parte in listOf("Max-Age=31536000", "Secure", "HttpOnly", "SameSite=Strict", "Path=/")) assertTrue("falta $parte en $c", c.contains(parte))
+        for (parte in listOf("Max-Age=7776000", "Secure", "HttpOnly", "SameSite=Strict", "Path=/")) assertTrue("falta $parte en $c", c.contains(parte))
     }}

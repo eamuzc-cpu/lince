@@ -89,6 +89,15 @@ fn validar_acepta_lo_minimo_con_presupuesto_por_defecto() {
 }
 
 #[test]
+fn validar_acepta_auto_aprobar_y_programado_queda_permanente() {
+    let tmp = temp_dir("auto");
+    let (s, _) = validar(r#"{"nombre":"Tutor","objetivo":"Ronda diaria","cada_horas":24,"auto_aprobar":true}"#, &config(), &tmp, &[]).unwrap();
+    assert!(s.auto_aprobar && s.permanente && s.cada_horas == 24);
+    let (s, _) = validar(r#"{"nombre":"Anti","objetivo":"Noticias","cada_horas":168}"#, &config(), &tmp, &[]).unwrap();
+    assert!(!s.auto_aprobar, "por defecto la entrega espera tu revisión");
+}
+
+#[test]
 fn validar_rechaza_campos_desconocidos() {
     let tmp = temp_dir("campo");
     let cfg = config();
@@ -232,6 +241,22 @@ fn sistema_de_prueba(cfg: &Config, base: &Path) -> Sistema {
 }
 
 #[test]
+fn programado_solo_se_relanza_si_termino_y_le_toca() {
+    use crate::sistemas_run::toca_programado;
+    let mut s = Sistema { cada_horas: 168, proxima: 1000, fase: Fase::Cumplido, ..Sistema::default() };
+    assert!(toca_programado(&s, 1000));
+    assert!(!toca_programado(&s, 999), "todavía no le toca");
+    for f in [Fase::Propuesto, Fase::Espera, Fase::Pausado, Fase::Corriendo, Fase::Interrumpido] {
+        s.fase = f;
+        assert!(!toca_programado(&s, 5000), "{f:?} espera por ti");
+    }
+    s.fase = Fase::Archivado;
+    assert!(toca_programado(&s, 5000));
+    s.cada_horas = 0;
+    assert!(!toca_programado(&s, 5000), "sin programar no se lanza");
+}
+
+#[test]
 fn configuracion_del_hijo_es_suya_y_de_solo_lectura() {
     let tmp = temp_dir("configuracion");
     let cfg = config();
@@ -253,6 +278,16 @@ fn configuracion_del_hijo_es_suya_y_de_solo_lectura() {
     // Ningún MCP para un sistema hijo, aunque el principal lo tuviera.
     assert!(c.director.mcp.is_empty());
     assert!(c.agentes.iter().all(|a| a.mcp.is_empty()));
+
+    // Con MCP aprobados en el sistema, los subagentes Claude los reciben con permiso; el director no.
+    let mut con = s.clone();
+    con.mcp = vec!["agentes-vida".into()];
+    let c2 = configuracion(&cfg, &con).unwrap();
+    let carla = c2.agentes.iter().find(|a| a.id == "carla").unwrap();
+    assert_eq!(carla.mcp, vec!["agentes-vida".to_string()]);
+    assert!(carla.comando.windows(2).any(|w| w[0] == "--allowedTools" && w[1].contains("mcp__agentes-vida")));
+    assert!(c2.director.mcp.is_empty());
+    assert!(contrato_texto(&con).contains("agentes-vida"));
 
     // Variables: solo las que ya tenía el principal.
     assert_eq!(sub("bob").env_permitidas, Vec::<String>::new());

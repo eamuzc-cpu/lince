@@ -51,7 +51,7 @@ export async function abrirConfig(ctx) {
     if (!r.ok) { avisar(typeof d === 'string' ? d : 'No se pudo restablecer', true); return; }
     await cargar(); aplicarPrefs(C.prefs, C.atajos_efectivos); avisar('Sección restablecida.'); pintar();
   }
-  const botonesSeccion = (nombre, guardar) => pie(btn('Restablecer sección', () => restablecer(nombre)), btn('Guardar', guardar, 'pri'));
+  const botonesSeccion = (nombre, guardar) => h('div', {class: 'cfg-pie cfg-acciones'}, btn('Restablecer sección', () => restablecer(nombre)), btn('Guardar', guardar, 'pri'));
 
   /* Reordenar con eventos de puntero: el arrastre nativo de archivos de la ventana anula el drag & drop de HTML5. */
   function reordenable(el, id, soltar) {
@@ -740,8 +740,18 @@ export async function abrirConfig(ctx) {
     const NOMBRES_CAL = {1: 'Mínima', 2: 'Baja', 3: 'Normal', 4: 'Alta', 5: 'Máxima'};
     const cal = h('input', {type: 'range', min: '1', max: '5', step: '1', value: String(a.constelacion_calidad ?? 3)});
     const calVal = h('output', {class: 'cfg-rango-val', text: NOMBRES_CAL[cal.value] ?? ''});
-    const pintarCal = () => { calVal.textContent = NOMBRES_CAL[cal.value] ?? ''; };
-    cal.addEventListener('input', pintarCal);
+    /* Gráficos Bajo / Medio / Alto: atajo sobre la misma calidad 1–5 (bajo 1–2, medio 3, alto 4–5). */
+    const NIVELES = [
+      ['bajo', 'Bajo', 2, 'Para equipos modestos o batería.', 'Órbitas, resultados, diff, faros y flechas. Sin túnel, palabras, ondas, huellas ni larga exposición.'],
+      ['medio', 'Medio', 3, 'El equilibrio de siempre.', 'Todas las animaciones, con el salto entre vistas en versión ligera.'],
+      ['alto', 'Alto', 4, 'Para una buena tarjeta de video.', 'Todo al máximo: túnel completo, cielo 8K, más detalle y nitidez.']];
+    const nivelDe = n => n <= 2 ? 'bajo' : n >= 4 ? 'alto' : 'medio';
+    const niveles = h('div', {class: 'cfg-niveles', role: 'radiogroup', 'aria-label': 'Nivel de gráficos'});
+    const pintarNiveles = () => niveles.querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', String(b.dataset.n === nivelDe(Number(cal.value)))));
+    for (const [id, t, c, sub, que] of NIVELES) niveles.append(h('button', {type: 'button', role: 'radio', class: 'cfg-nivel', 'data-n': id, onclick: () => { cal.value = String(c); pintarCal(); cal.dispatchEvent(new Event('change')); }},
+      h('i', {'aria-hidden': 'true'}), h('b', {text: t}), h('span', {text: sub}), h('small', {text: que})));
+    const pintarCal = () => { calVal.textContent = NOMBRES_CAL[cal.value] ?? ''; pintarNiveles(); };
+    cal.addEventListener('input', pintarCal); pintarNiveles();
     const nodosActual = Number(a.constelacion_max_nodos) || 0;
     const opcionesNodos = [[500, '500'], [1000, '1.000'], [2500, '2.500'], [5000, '5.000'], [0, 'Todos']].map(([k, t]) => [String(k), t]);
     if (!opcionesNodos.some(([k]) => Number(k) === nodosActual)) opcionesNodos.unshift([String(nodosActual), String(nodosActual)]);
@@ -771,11 +781,13 @@ export async function abrirConfig(ctx) {
     // inmediato se parte de lo ya guardado para no arrastrar ediciones a medias de otros campos.
     for (const el of [cal, maxNodos, auto.i, girar.i, guardarNotas.i, carpetaNotas]) el.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, ...constelacion()}));
 
-    return [campo('Velocidad de las órbitas (0 = quietas, 1 = normal)', v), ar.el, campo('Densidad de estrellas del fondo (0–3)', est, 'Se aplica al recargar la página.'), et.el,
-      campo('Tamaño de fuente de los cajones (%)', tam), movEl, h('h3', {class: 'cfg-apartado', text: 'Constelación'}),
-      h('div', {class: 'cfg-campo'}, h('label', {text: 'Calidad'}), h('div', {class: 'cfg-rango'}, cal, calVal)),
+    return [h('h3', {class: 'cfg-apartado', text: 'Gráficos'}), niveles,
+      h('div', {class: 'cfg-campo'}, h('label', {text: 'Ajuste fino de calidad'}), h('div', {class: 'cfg-rango'}, cal, calVal), h('small', {text: 'Se guarda al momento. «Máxima» sube aún más la nitidez.'})), auto.el, movEl,
+      h('h3', {class: 'cfg-apartado', text: 'Mapa'}),
+      h('div', {class: 'cfg-fila'}, campo('Velocidad de las órbitas (0 = quietas, 1 = normal)', v), campo('Densidad de estrellas del fondo (0–3)', est, 'Se aplica al recargar la página.')), ar.el, et.el,
+      campo('Tamaño de fuente de los cajones (%)', tam), h('h3', {class: 'cfg-apartado', text: 'Constelación'}),
       campo('Máximo de nodos', maxNodos, '«Todos» dibuja el grafo completo; un tope ayuda si el equipo va lento.'),
-      girar.el, auto.el, guardarNotas.el,
+      girar.el, guardarNotas.el,
       campo('Carpeta de las notas', carpetaNotas, 'Dentro de la bóveda. Lince solo crea y amplía sus propias notas.'),
       indicador,
       pie(btn('Restablecer disposición de cajones', () => { restablecerDisposicion(); avisar('Disposición restablecida.'); })),
@@ -916,9 +928,29 @@ export async function abrirConfig(ctx) {
 
   /* ---------- navegación ---------- */
   async function cargar() { C = await leer(await fetch('/api/config')); }
+  const GRUPOS = [['Lince', ['general', 'apariencia', 'atajos', 'rsvp', 'sistema']], ['Equipo', ['modelos', 'agentes', 'director', 'cuentas', 'llaves', 'mcp']],
+    ['Proyecto', ['memoria', 'vista_previa']], ['Conexión', ['movil', 'acerca']]];
+  const DESC = {general: 'Carpeta de trabajo, arranque e idioma.', modelos: 'Los LLM que Lince sabe usar: comando, formato, costo y color.', agentes: 'Qué modelo ocupa cada puesto del equipo.',
+    director: 'Cómo reparte el trabajo el director, sus límites y sus prompts.', cuentas: 'Las cuentas de cada proveedor y cómo se rota entre ellas.', llaves: 'Variables secretas que reciben los agentes.',
+    mcp: 'Servidores MCP que ven los agentes de Claude.', memoria: 'Qué recuerda Lince entre sesiones.', vista_previa: 'El servidor de desarrollo que se muestra junto al chat.',
+    apariencia: 'Nivel de gráficos, animaciones, mapa y constelación.', atajos: 'Combinaciones de teclas de la ventana.', rsvp: 'Lectura rápida palabra a palabra de cualquier texto.',
+    sistema: 'El monitor de CPU, memoria y red.', movil: 'Usar Lince desde el teléfono dentro de tu tailnet.', acerca: 'Versión, archivos y respaldo de la configuración.'};
+  /** Agrupa lo suelto en tarjetas: cada «apartado» abre una nueva; las cajas propias y la barra de Guardar quedan fuera. */
+  function enTarjetas(items) {
+    const out = []; let t = null;
+    for (const el of items) {
+      if (!(el instanceof Element)) { if (el) (t ??= out[out.push(h('section', {class: 'cfg-tarjeta'})) - 1]).append(el); continue; }
+      if (!el.matches('.cfg-sub') && el.querySelector('.cfg-sub')) el.classList.add('cfg-pila');
+      if (el.matches('.cfg-acciones, .cfg-sub, .cta-grupo, .cfg-pila') || (!t && el.matches('p.cfg-nota'))) { out.push(el); t = null; continue; }
+      if (el.matches('.cfg-apartado') || !t) out.push(t = h('section', {class: 'cfg-tarjeta'}));
+      t.append(el);
+    }
+    return out;
+  }
   function pintar() {
-    nav.replaceChildren(...SECCIONES.map(([k, t]) => h('button', {type: 'button', class: 'cfg-nav-b', 'aria-current': String(k === seccion), text: t, onclick: () => { seccion = k; avisar(reinicio ? 'Hay cambios que requieren reiniciar Lince.' : ''); pintar(); }})));
-    cuerpo.replaceChildren(h('h2', {class: 'cfg-tit', text: SECCIONES.find(s => s[0] === seccion)[1]}), ...[S[seccion]()].flat());
+    const ir = k => h('button', {type: 'button', class: 'cfg-nav-b', 'aria-current': String(k === seccion), text: SECCIONES.find(s => s[0] === k)[1], onclick: () => { seccion = k; avisar(reinicio ? 'Hay cambios que requieren reiniciar Lince.' : ''); pintar(); }});
+    nav.replaceChildren(...GRUPOS.flatMap(([g, ks]) => [h('p', {class: 'cfg-nav-g', text: g}), ...ks.map(ir)]));
+    cuerpo.replaceChildren(h('header', {class: 'cfg-cab'}, h('h2', {class: 'cfg-tit', text: SECCIONES.find(s => s[0] === seccion)[1]}), h('p', {text: DESC[seccion] ?? ''})), ...enTarjetas([S[seccion]()].flat()));
     cuerpo.scrollTop = 0;
   }
   try { await cargar(); pintar(); } catch (e) { cuerpo.append(h('p', {class: 'cfg-nota', text: 'No se pudo leer la configuración: ' + e.message})); }

@@ -3,6 +3,7 @@
 mod adjuntos;
 mod agente;
 mod aislamiento;
+mod como_usuario;
 mod api;
 mod apicfg;
 mod apimovil;
@@ -21,6 +22,7 @@ mod sombra;
 mod duelo;
 mod notas_chat;
 mod movil_cerebros;
+mod movil_sistemas;
 mod primer_uso;
 mod apimisc;
 mod apiv10;
@@ -298,6 +300,7 @@ fn main() -> Result<()> {
     let mut argumentos = std::env::args().skip(1);
     match argumentos.next().as_deref() {
         Some("--redactar") => return redactar_archivo(&argumentos.next().context("falta el archivo")?),
+        Some("--como") => return como_usuario::correr(argumentos.collect()),
         Some("--escanear") => return escanear(&argumentos.next().context("falta la carpeta")?, &argumentos.next().context("falta la lista de permitidos")?),
         _ => {}
     }
@@ -466,6 +469,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         sistemas: sistemas_run::Registro::default(),
     });
     est.sistemas.cargar(&est.orq);
+    sistemas_run::iniciar_programados(est.clone());
     est.persistir_sesiones().await;
     api::refrescar_mcp(&est);
     let e = est.clone();
@@ -486,9 +490,10 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/duelo.js", get(api::duelo_js))
         .route("/agentes.js", get(api::agentes_js))
         .route("/hijos.js", get(api::hijos_js))
+        .route("/sesiones3d.js", get(api::sesiones3d_js))
         .route("/asteroides.js", get(api::asteroides_js))
         .route("/sonda.js", get(api::sonda_js))
-        .route("/cine.js", get(api::cine_js))
+        .route("/visuales.js", get(api::visuales_js))
         .route("/sistema-solar.js", get(api::sistema_solar_js))
         .route("/lanzamiento.js", get(api::lanzamiento_js))
         .route("/constelacion3d.js", get(api::constelacion_js))
@@ -505,6 +510,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/importables", get(sistemas_run::importables))
         .route("/api/sistemas/{id}/chequeo", get(chequeo::ruta))
         .route("/api/sistemas/{id}/diff", get(sistemas_run::diff))
+        .route("/api/sistemas/{id}/entregas", get(sistemas_run::entregas))
         .route("/api/sistemas/{id}/plan-revertir", get(sistemas_run::plan_revertir))
         .route("/api/sistemas/{id}/{accion}", post(sistemas_run::accion))
         .route("/api/sesiones", get(api::sesiones_lista).post(api::sesion_crear))
@@ -525,6 +531,9 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/movil/estado", get(apimovil::estado))
         .route("/api/movil/yo", get(apimovil::yo).delete(apimovil::desvincularme))
         .route("/api/movil/cerebro/{sector}", get(movil_cerebros::cerebro))
+        .route("/api/movil/sistemas", get(movil_sistemas::listar))
+        .route("/api/movil/sistemas/{id}", get(movil_sistemas::ficha))
+        .route("/api/movil/sistemas/{id}/{accion}", post(movil_sistemas::accion))
         .route("/api/movil/nota", get(movil_cerebros::nota))
         .route("/api/movil/ajustes", axum::routing::put(apimovil::ajustes))
         .route("/api/movil/diagnostico", post(apimovil::diagnostico))
@@ -624,6 +633,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/cuentas/{id}/preferir", post(apicuentas::preferir))
         .route("/api/cuentas-orden", axum::routing::put(apicuentas::orden))
         .route("/api/cuentas-politica", axum::routing::put(apicuentas::politica))
+        .route("/api/captura", post(api::guardar_captura).layer(axum::extract::DefaultBodyLimit::max(48 * 1024 * 1024))) // PNG del lienzo a 4K
         .route("/api/saldos", get(apisaldos::leer))
         .route("/api/saldos/refrescar", post(apisaldos::refrescar))
         .route("/api/saldos/ajustes", axum::routing::put(apisaldos::ajustes))
@@ -633,6 +643,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/ventana/medida", post(apimisc::ventana_medida))
         .route("/assets/favicon.svg", get(apimisc::favicon_svg))
         .route("/assets/espacio/cielo.webp", get(apimisc::cielo))
+        .route("/assets/espacio/cielo-8k.webp", get(apimisc::cielo_8k))
         .route("/assets/favicon-32x32.png", get(apimisc::favicon_png))
         .route("/assets/logo.svg", get(apimisc::logo_svg))
         .route("/favicon.ico", get(apimisc::favicon_ico))

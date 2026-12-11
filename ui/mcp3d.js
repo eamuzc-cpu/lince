@@ -304,7 +304,9 @@ export function crearHerramientas(ctx) {
       estrellas.material.uniforms.uRef.value = renderer.domElement.clientHeight * 1.15;
       if (ctx.reducir()) impulsos.apagar(); else impulsos.cuadro(t, M.sector === 'mcp');
       if (destellos) { estrellas.geometry.attributes.aPulso.needsUpdate = true; destellos = false; }
-      if (vuelo) {
+      if (vuelo && (M.vuelo || M.viaje)) { vuelo.t0 = t; vuelo.desde = null; } // espera a que termine el viaje grande: nunca le pelea la cámara
+      else if (vuelo) {
+        vuelo.desde ??= {pos: camera.position.clone(), tgt: controls.target.clone()};
         const k = Math.min(1, (t - vuelo.t0) / vuelo.dur), e = k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
         camera.position.lerpVectors(vuelo.desde.pos, vuelo.hasta.pos, e); controls.target.lerpVectors(vuelo.desde.tgt, vuelo.hasta.tgt, e);
         if (k >= 1) vuelo = null;

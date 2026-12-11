@@ -165,6 +165,11 @@ export function crearArchivos(ctx) {
     const chispas = new THREE.Points(g, new THREE.PointsMaterial({color: 0xffffff, size: 6, sizeAttenuation: false, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false}));
     l.visible = chispas.visible = false; l.frustumCulled = chispas.frustumCulled = false; grupo.add(l, chispas); return {l, chispas, t0: -9};
   });
+  // Hilos de impacto (v30): al editar una nota, líneas ámbar hacia las notas enlazadas a ella (hasta 12), 2,5 s.
+  const MAXH = 12, hPos = new Float32Array(MAXH * 6), hGeo = new THREE.BufferGeometry();
+  hGeo.setAttribute('position', new THREE.BufferAttribute(hPos, 3).setUsage(THREE.DynamicDrawUsage));
+  const hilos = new THREE.LineSegments(hGeo, new THREE.LineBasicMaterial({color: 0xE59A38, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false}));
+  hilos.visible = false; hilos.frustumCulled = false; hilos.userData.t0 = -9; grupo.add(hilos);
   const pendientes = new Set();
   estado.max = ctx.prefs?.().max ?? 0;
   estado.fijas = new Set();
@@ -195,8 +200,25 @@ export function crearArchivos(ctx) {
     });
     return b;
   };
-  const alcance = h('select', {class: 'c-sel', 'aria-label': 'Alcance de la constelación'}, h('option', {value: 'boveda', text: 'Toda la bóveda'}), h('option', {value: 'pestana', text: 'Solo esta pestaña'}));
-  alcance.addEventListener('change', () => { estado.alcance = alcance.value; encuadrado = false; soltar(); cargar(); });
+  // La raíz del cerebro: la carpeta de la pestaña (por defecto: sigue a la pestaña que abras), la bóveda o una carpeta tuya.
+  const optRuta = h('option', {value: 'ruta', text: 'Otra carpeta…'});
+  const alcance = h('select', {class: 'c-sel', 'aria-label': 'Alcance de la constelación'}, h('option', {value: 'pestana', text: 'Carpeta de esta pestaña'}), h('option', {value: 'boveda', text: 'Toda la bóveda'}), optRuta);
+  const guardada = boveda ? JSON.parse(localStorage.getItem('lince.cerebro-raiz') ?? 'null') : null;
+  const pintarRuta = () => { optRuta.textContent = estado.raizRuta ? `📁 ${estado.raizRuta.split(/[\\/]/).filter(Boolean).at(-1)} (cambiar…)` : 'Otra carpeta…'; optRuta.title = estado.raizRuta ?? ''; };
+  estado.alcance = guardada?.alcance ?? 'pestana'; estado.raizRuta = guardada?.ruta ?? null;
+  if (estado.alcance === 'ruta' && !estado.raizRuta) estado.alcance = 'pestana';
+  alcance.value = estado.alcance; pintarRuta();
+  const qAlcance = () => estado.alcance + (estado.alcance === 'ruta' ? '&ruta=' + encodeURIComponent(estado.raizRuta) : '');
+  const fijarAlcance = (a, ruta = estado.raizRuta) => {
+    estado.alcance = a; estado.raizRuta = ruta; alcance.value = a; pintarRuta();
+    localStorage.setItem('lince.cerebro-raiz', JSON.stringify({alcance: a, ruta}));
+    encuadrado = false; soltar(); cargar();
+  };
+  alcance.addEventListener('change', () => {
+    if (alcance.value !== 'ruta' || !ctx.elegirCarpeta) return fijarAlcance(alcance.value);
+    alcance.value = estado.alcance; // hasta que elijas: si cancelas, queda la raíz de antes
+    ctx.elegirCarpeta(r => fijarAlcance('ruta', r));
+  });
   const avisos = h('div', {class: 'c-info c-aviso', role: 'status'});
   const ocultasEl = h('div', {class: 'c-ocultas', 'aria-label': 'Coincidencias en notas que no se dibujan'});
   const hud = h('div', {class: 'c-hud', hidden: '', role: 'region', 'aria-label': 'Controles de la constelación'},
@@ -425,7 +447,7 @@ export function crearArchivos(ctx) {
     const yo = ++pedido, signal = abortar.signal;
     estado.cargando = true; info.textContent = estado.datos ? 'Actualizando…' : 'Cargando…';
     try {
-      const url = ctx.url?.(ses) ?? `/api/sesiones/${ses}/constelacion/archivos?alcance=${estado.alcance}&terceros=${estado.terceros ? 1 : 0}&max=${estado.max}${estado.max && estado.fijas.size ? `&fijar=${encodeURIComponent([...estado.fijas].join('\n'))}` : ''}${forzar ? '&refrescar=1' : ''}`;
+      const url = ctx.url?.(ses) ?? `/api/sesiones/${ses}/constelacion/archivos?alcance=${qAlcance()}&terceros=${estado.terceros ? 1 : 0}&max=${estado.max}${estado.max && estado.fijas.size ? `&fijar=${encodeURIComponent([...estado.fijas].join('\n'))}` : ''}${forzar ? '&refrescar=1' : ''}`;
       const r = await fetch(url, {signal});
       if (!r.ok) throw new Error(await r.text());
       const texto = await r.text();
@@ -624,7 +646,7 @@ export function crearArchivos(ctx) {
     const ses = ctx.sesion(); if (!ses || !boveda) return;
     const yo = ++pedidoGrafos;
     try {
-      const r = await fetch(`/api/sesiones/${ses}/constelacion/graphify?alcance=${estado.alcance}`);
+      const r = await fetch(`/api/sesiones/${ses}/constelacion/graphify?alcance=${qAlcance()}`);
       if (!r.ok) return;
       const grafos = (await r.json()).grafos ?? [];
       if (yo !== pedidoGrafos) return;
@@ -692,7 +714,7 @@ export function crearArchivos(ctx) {
   async function explorarGrafo(g) {
     info.textContent = 'Abriendo el grafo…';
     try {
-      const r = await fetch(`/api/sesiones/${ctx.sesion()}/constelacion/graphify?alcance=${estado.alcance}&grafo=${encodeURIComponent(g.carpeta)}`);
+      const r = await fetch(`/api/sesiones/${ctx.sesion()}/constelacion/graphify?alcance=${qAlcance()}&grafo=${encodeURIComponent(g.carpeta)}`);
       if (!r.ok) throw new Error(await r.text());
       estado.detalle = await r.json(); estado.gsel = -1;
       if (!estado.capas.graphify) hud.querySelector('[title^="Comunidades de los grafos"]').click();
@@ -712,7 +734,7 @@ export function crearArchivos(ctx) {
   function listaDelTema(it) {
     if (!it.com.fuentes) {
       it.com.fuentes = [];
-      fetch(`/api/sesiones/${ctx.sesion()}/constelacion/graphify?alcance=${estado.alcance}&grafo=${encodeURIComponent(it.g.carpeta)}`)
+      fetch(`/api/sesiones/${ctx.sesion()}/constelacion/graphify?alcance=${qAlcance()}&grafo=${encodeURIComponent(it.g.carpeta)}`)
         .then(r => r.ok ? r.json() : null)
         .then(d => { const c = d?.detalle.comunidades.find(x => x.nombre === it.com.nombre); if (!c) return; it.com.fuentes = c.fuentes ?? []; if (grafo.items[estado.gsel] === it) mostrarFicha(); })
         .catch(() => {});
@@ -858,6 +880,7 @@ export function crearArchivos(ctx) {
     M.SECTORES[SECTOR].pos = vista(d);
     const destino = centro.clone(), hasta = new THREE.Vector3(...M.SECTORES[SECTOR].pos);
     if (ctx.reducir()) { camera.position.copy(hasta); controls.target.copy(destino); return; }
+    if (M.retocarVuelo?.(SECTOR, hasta, destino)) return; // el viaje hacia aquí aún va empezando: aterriza ya encuadrado
     vuelo = {t0: reloj, dur: .8, desde: {pos: camera.position.clone(), tgt: controls.target.clone()}, hasta: {pos: hasta, tgt: destino}};
   }
   const mundo = i => new THREE.Vector3(pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]).add(centro);
@@ -1086,10 +1109,9 @@ export function crearArchivos(ctx) {
       const aqui = s === SECTOR;
       if (aqui) {
         grupo.visible = true; hud.hidden = false;
-        if (empezando || !estado.datos) {
-          if (estado.datos) M.SECTORES[SECTOR].pos = vista(distanciaTotal());
-          cargar(estado.sucio);
-        }
+        if (empezando && estado.datos) Object.assign(M.SECTORES[SECTOR], {pos: vista(distanciaTotal()), tgt: centro.toArray()}); // el viaje aterriza ya encuadrado: sin segundo vuelo al llegar
+        // Con datos, se refresca al aterrizar (ya quieto): reconstruir el 3D en pleno viaje daba tirones de 100-200 ms.
+        if (!empezando || !estado.datos) cargar(estado.sucio);
         if (!empezando && estado.datos?.archivos.length && !encuadrado) { encuadrado = true; encuadrar(); }
       } else {
         hud.hidden = true; ficha.hidden = true; clearTimeout(tReintento); clearTimeout(tRefresco); vuelo = null;
@@ -1117,8 +1139,11 @@ export function crearArchivos(ctx) {
       // Chispas: nunca en «Reducido» ni mientras las notas se están moviendo; las sueltas, solo estando en este sector.
       if (ctx.reducir()) impulsos.apagar(); else if (!anim) impulsos.cuadro(t, M.sector === SECTOR);
       if (destellos) { estrellas.geometry.attributes.aPulso.needsUpdate = true; destellos = false; }
+      if (hilos.visible) { const e = (t - hilos.userData.t0) / 2.5; if (e >= 1) hilos.visible = false; else hilos.material.opacity = .9 * (1 - e * e) * Math.min(1, e * 8); }
       for (const r of RAYOS) if (r.l.visible) { const e = (t - r.t0) / .55; if (e >= 1) r.l.visible = r.chispas.visible = false; else r.l.material.opacity = r.chispas.material.opacity = 1 - e; }
-      if (vuelo) {
+      if (vuelo && (M.vuelo || M.viaje)) { vuelo.t0 = t; vuelo.desde = null; } // espera a que termine el viaje grande: nunca le pelea la cámara
+      else if (vuelo) {
+        vuelo.desde ??= {pos: camera.position.clone(), tgt: controls.target.clone()};
         const k = Math.min(1, (t - vuelo.t0) / vuelo.dur), e = k < .5 ? 4 * k * k * k : 1 - (-2 * k + 2) ** 3 / 2;
         camera.position.lerpVectors(vuelo.desde.pos, vuelo.hasta.pos, e); controls.target.lerpVectors(vuelo.desde.tgt, vuelo.hasta.tgt, e);
         if (k >= 1) vuelo = null;
@@ -1146,6 +1171,18 @@ export function crearArchivos(ctx) {
       if (!ctx.reducir() && grupo.visible) impulsos.lanzar(i, 1, 6);
     },
     rayos: () => estado.rayos ?? 0,
+    /** Un agente EDITÓ una nota: hilos hacia las notas enlazadas, que destellan (lo que el cambio puede afectar). */
+    impacto(abs) {
+      const i = porRuta?.get(claveRuta(abs)), k = i === undefined ? -1 : indiceEst[i];
+      if (k < 0 || !estrellas || ctx.reducir()) return 0;
+      const p = estrellas.geometry.attributes.position.array, a = estrellas.geometry.attributes.aPulso;
+      const vs = [...(vecinos[i] ?? [])].map(v => indiceEst[v]).filter(q => q >= 0).slice(0, MAXH);
+      vs.forEach((q, j) => { hPos.set([p[3 * k], p[3 * k + 1], p[3 * k + 2], p[3 * q], p[3 * q + 1], p[3 * q + 2]], j * 6); a.array[q] = reloj; });
+      if (!vs.length) return 0;
+      hGeo.setDrawRange(0, vs.length * 2); hGeo.attributes.position.needsUpdate = a.needsUpdate = true;
+      hilos.userData.t0 = reloj; hilos.visible = grupo.visible; estado.impactos = (estado.impactos ?? 0) + 1;
+      return vs.length;
+    },
     /** Un agente LEYÓ una nota: rayo hasta su estrella si este sector se ve; si no, queda pendiente y destella al entrar. */
     sinapsis(abs) {
       const i = porRuta?.get(claveRuta(abs)), k = i === undefined ? -1 : indiceEst[i];

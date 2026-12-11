@@ -87,6 +87,14 @@ pub fn generar_aislado(orq: &Path, datos: &Path) -> Result<PathBuf> {
         deny.extend(["Bash", "PowerShell"].map(|h| json!(format!("{h}(*{patron}*)"))));
     }
     v["permissions"]["deny"] = Value::Array(deny);
+    // Buscar y leer la web es solo lectura: sin esto `claude -p` la pide y nadie puede aprobarla (el agente queda sin web).
+    let mut allow: Vec<Value> = v["permissions"]["allow"].as_array().cloned().unwrap_or_default();
+    for h in ["WebSearch", "WebFetch"] {
+        if !allow.iter().any(|a| a == h) {
+            allow.push(json!(h));
+        }
+    }
+    v["permissions"]["allow"] = Value::Array(allow);
     let destino = ruta_aislada(orq);
     std::fs::create_dir_all(orq.join("memoria")).context("no se pudo crear memoria/")?;
     std::fs::write(&destino, serde_json::to_string_pretty(&v)?).with_context(|| format!("no se pudo escribir {}", destino.display()))?;

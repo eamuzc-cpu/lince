@@ -36,6 +36,7 @@
       <div id="cerebro-lienzo" class="escena"></div>
       <p id="cerebro-info" class="cerebro-info" role="status"></p>
     </div>
+    <div id="hijos-barra" class="hijos-barra" role="group" aria-label="Encuadre de la cámara" hidden></div>
     <div id="sectores" class="sectores" role="group" aria-label="Sector del mapa">
       <button type="button" data-s="orbes" aria-pressed="true">Órbitas</button><button type="button" data-s="archivos" aria-pressed="false">Archivos</button><button type="button" data-s="memoria" aria-pressed="false">Memoria</button><button type="button" data-s="historial" aria-pressed="false">Historial</button><button type="button" data-s="mcp" aria-pressed="false">MCP</button>
     </div>
@@ -58,6 +59,11 @@
     </form>
   </section>
 
+  <section id="v-agentes" class="vista desliza" aria-label="Agentes" hidden>
+    <h2>Sistemas</h2><div id="agentes-lista"></div>
+    <h2>Esperan tu OK en el PC</h2><div id="pendientes-pc"></div>
+  </section>
+
   <section id="v-actividad" class="vista desliza" aria-label="Actividad" hidden>
     <h2>Cambios en la carpeta</h2><div id="cambios"></div>
     <h2>Checkpoints</h2><div id="checkpoints"></div>
@@ -77,6 +83,7 @@
 <nav class="tabs" aria-label="Secciones">
   <button type="button" data-v="mapa" aria-current="page"><span aria-hidden="true">◉</span>Observatorio</button>
   <button type="button" data-v="chat"><span aria-hidden="true">✦</span>Chat</button>
+  <button type="button" data-v="agentes"><span aria-hidden="true">❖</span>Agentes<i id="globo-agentes" class="globo" hidden aria-label="esperan tu decisión"></i></button>
   <button type="button" data-v="actividad"><span aria-hidden="true">≡</span>Actividad</button>
   <button type="button" data-v="control"><span aria-hidden="true">⌾</span>Control</button>
 </nav>

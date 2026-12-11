@@ -3,6 +3,7 @@ import {md} from '/md.js';
 import {crearEscena} from '/movil/escena.js';
 import {crearCerebros} from '/movil/cerebros.js';
 import {FABRICA, VISTAS, normalizar, vistaEfectiva, cadencia, visibles, reduceMovimiento, calidadInfo, debeAvisarTipo} from '/movil/ajustes.js';
+import {crearAgentes} from '/movil/agentes.js';
 
 const $ = id => document.getElementById(id);
 function h(tag, attrs = {}, ...hijos) {
@@ -59,9 +60,14 @@ const nombre = id => porId.get(id)?.nombre ?? id;
 const colorDe = id => porId.get(id)?.color ?? '#8E999C';
 
 /* ---------- red ---------- */
-function desvinculado() {
-  // Revocado o sin emparejar: no queda copia de nada en el teléfono.
+function desvinculado(voluntario = false) {
+  // Revocado o sin emparejar: no queda copia de nada en el teléfono (ni el token cifrado, ni la dirección del PC en la app).
   vinculado = false; flujo?.close(); flujoSis?.close();
+  localStorage.removeItem('lince.pendientesPC');
+  const nativo = cap().Lince;
+  if (voluntario) nativo?.olvidar?.().catch(() => {});
+  // Un 401 también pasa si Android limpió la cookie: la app pregunta al PC con su copia y solo olvida si de verdad lo revocó.
+  else nativo?.comprobarVinculo?.().then(r => { if (r?.restaurado) location.reload(); }).catch(() => {});
   indexedDB.deleteDatabase('lince-movil'); caches?.keys().then(k => k.forEach(x => caches.delete(x)));
   document.body.replaceChildren(h('main', {class: 'desliza'}, h('h2', {text: 'Dispositivo sin vincular'}), h('p', {text: 'En el PC abre Lince → Configuración → App móvil → «Vincular dispositivo» y escanea el QR.'})));
 }
@@ -74,7 +80,12 @@ const leer = async ruta => { const r = await api(ruta); if (!r.ok) throw new Err
 async function accion(ruta, metodo, cuerpo) {
   try {
     const r = await api(ruta, metodo, cuerpo);
-    if (!r.ok && r.status !== 428) toast((await r.text()) || `Error ${r.status}`);
+    // 428 (hay que aprobar en el PC) y 409 con `confirmar` los trata quien llamó: no se enseña el JSON crudo.
+    if (!r.ok && r.status !== 428) {
+      const t = await r.clone().text();
+      let pedirConfirmar = false; if (r.status === 409) { try { pedirConfirmar = !!JSON.parse(t).confirmar; } catch { /* texto plano */ } }
+      if (!pedirConfirmar) toast(t || `Error ${r.status}`);
+    }
     return r;
   } catch (e) { if (vinculado) toast('No se pudo llegar a tu PC.'); return null; }
 }
@@ -122,8 +133,7 @@ function conectar() {
 
 /* ---------- avisos del PC (notificación local; sin Firebase ni terceros) ---------- */
 let avisosNativos = {activo: false, corriendo: false, vencido: false};
-/** Para no repetir un aviso de antes de abrir la página ni uno que llegue dos veces al reconectar. */
-const arranquePagina = Date.now();
+/** Un aviso que llegue dos veces (reconexión, dos sesiones) no se repite: el servidor los numera (`vuelta:aid`), sin relojes. */
 const vistos = new Set();
 
 /** Lo que sabe el servicio nativo (`Lince.avisosEstado`); en la PWA no hay servicio. */
@@ -148,11 +158,9 @@ async function empujarAvisos() {
 
 /** Un `aviso_movil`: si el servicio está activo ya lo avisa él; con la app abierta lo avisa esta página. */
 function avisoDelPc(e) {
-  const ts = Number(e.ts) || 0;
-  if (ts < arranquePagina) return;              // lo de antes de abrir la página no se repite
   if (!debeAvisarTipo(ajustes, e.tipo)) return; // los mismos tres interruptores que el servicio
   if (avisosNativos.activo) return;             // el servicio ya lo avisó: no duplicar
-  const marca = `${ts}:${e.titulo}`;
+  const marca = e.aid ? `${e.vuelta}:${e.aid}` : `${e.ts}:${e.titulo}`;
   if (vistos.has(marca)) return;                // una reconexión no repite el mismo aviso
   vistos.add(marca); if (vistos.size > 50) vistos.delete(vistos.values().next().value);
   vibrar();
@@ -162,6 +170,7 @@ function avisoDelPc(e) {
 /* ---------- eventos ---------- */
 function procesar(e) {
   if (e.t === 'aviso_movil') return avisoDelPc(e);
+  if (e.t === 'sistemas') return refrescarSistemas(); // un sistema cambió de estado
   if (!datos.has(e.sesion)) datos.set(e.sesion, nuevoEstado());
   let d = datos.get(e.sesion);
   const vivo = Date.now() - e.ts < 4000;
@@ -320,7 +329,7 @@ function abrirHoja(titulo, pintor, vivo = false) {
 function pintarHoja() { if (hoja.open && hojaPintor) $('hoja-cuerpo').replaceChildren(...[hojaPintor()].flat().filter(Boolean)); }
 $('hoja-x').addEventListener('click', () => hoja.close());
 hoja.addEventListener('click', e => { if (e.target === hoja) hoja.close(); });
-hoja.addEventListener('close', () => { hojaPintor = null; cerebros.soltar(); });
+hoja.addEventListener('close', () => { hojaPintor = null; cerebros.soltar(); agentesUI.soltar(); });
 
 function hojaAgente(id) {
   vibrar();
@@ -350,6 +359,7 @@ async function alternarAgente(a, activo, forzar = false) {
 const botonApagar = (a, despues) => h('button', {class: 'btn', type: 'button', text: a.activo ? `Apagar ${a.nombre}` : `Encender ${a.nombre}`, onclick: async () => { await alternarAgente(a, !a.activo); despues?.(); }});
 function pintarEquipoCtl() {
   const cont = $('equipo-ctl'); if (!cont) return;
+  if (!agentes.some(a => a.id !== director)) { cont.replaceChildren(h('p', {class: 'vacio', text: 'El director trabaja solo: no hay otros agentes.'})); return; }
   cont.replaceChildren(...agentes.filter(a => a.id !== director).map(a => h('div', {class: 'fila-lista'},
     h('span', {}, a.nombre, h('small', {text: `${a.modelo} · ${a.activo ? 'encendido' : 'apagado'}`})),
     h('button', {class: 'btn peq', type: 'button', text: a.activo ? 'Apagar' : 'Encender', onclick: () => alternarAgente(a, !a.activo)}))));
@@ -400,12 +410,17 @@ async function cargarActividad() {
       h('span', {}, `#${x.n} ${recortar(x.texto, 60)}`, h('small', {text: hora(x.ts * 1000)})),
       h('span', {}, h('button', {class: 'btn peq', type: 'button', text: 'Deshacer', onclick: () => deshacer(x.n, 'deshacer')}), ' ', h('button', {class: 'btn peq', type: 'button', text: 'Hasta aquí', onclick: () => deshacer(x.n, 'hasta')}))))
       : [h('p', {class: 'vacio', text: 'Aún no hay checkpoints.'})]));
-  } catch { if (vinculado) $('cambios').replaceChildren(h('p', {class: 'vacio', text: 'Sin conexión.'})); }
+  } catch { if (vinculado) for (const id of ['cambios', 'checkpoints']) $(id).replaceChildren(sinConexion(cargarActividad)); }
+}
+/** Estado de error de una sección: dice qué pasó y deja reintentar (nunca una pantalla en blanco). */
+function sinConexion(reintentar) {
+  return h('div', {}, h('p', {class: 'vacio', role: 'alert', text: 'Sin conexión con tu PC.'}), h('button', {class: 'btn peq', type: 'button', text: 'Reintentar', onclick: reintentar}));
 }
 
 /* ---------- control: saldos, PC, sesiones, historial ---------- */
 let flujoSis = null, cuentas = [];
 function pintarSaldos(d) {
+  if (!d.lista.length) { $('saldos').replaceChildren(h('p', {class: 'vacio', text: 'No hay cuentas configuradas. Se agregan en el PC.'})); return; }
   $('saldos').replaceChildren(...d.lista.map(c => {
     const cta = c.proveedor === 'claude' && cuentas.find(x => x.id === c.cuenta_id);
     return h('div', {class: 'saldo'},
@@ -438,11 +453,11 @@ async function cargarControl() {
   try {
     const [c, hist, s] = await Promise.all([leer('/api/cuentas'), leer('/api/historial'), leer('/api/sesiones')]);
     cuentas = c.cuentas; sesiones = s; sistema(true); pintarEquipoCtl();
-    $('sesiones').replaceChildren(...listaSesiones());
+    $('sesiones').replaceChildren(...(sesiones.length ? listaSesiones() : [h('p', {class: 'vacio', text: 'No hay sesiones abiertas. Ábrelas en el PC.'})]));
     const filas = hist.conversaciones;
     $('historial').replaceChildren(...(filas.length ? filas.slice(0, 30).map(f => h('button', {class: 'fila-lista', type: 'button', onclick: () => abrirConversacion(f.id)},
       h('span', {}, f.titulo || '(sin título)', h('small', {text: `${f.carpeta.split(/[\\/]/).pop()} · ${f.mensajes} msj`})), h('span', {class: 'vacio', text: f.abierta ? 'abierta' : ''}))) : [h('p', {class: 'vacio', text: 'Sin conversaciones guardadas.'})]));
-  } catch { if (vinculado) $('saldos').replaceChildren(h('p', {class: 'vacio', text: 'Sin conexión.'})); }
+  } catch { if (vinculado) for (const id of ['saldos', 'sesiones', 'historial']) $(id).replaceChildren(sinConexion(cargarControl)); }
 }
 async function abrirConversacion(id) {
   const r = await accion(`/api/historial/${id}/abrir`, 'POST');
@@ -520,8 +535,31 @@ mic.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') 
 mic.addEventListener('contextmenu', e => e.preventDefault());
 
 /* ---------- navegación ---------- */
-const escena = crearEscena($('escena'), hojaAgente);
+const escena = crearEscena($('escena'), hojaAgente, tocarSistema);
 window.__escena = escena; // diagnóstico para las pruebas E2E
+const agentesUI = crearAgentes({h, leer, accion, toast, abrirHoja, repintarHoja: () => pintarHoja(), hoja, vibrar, recortar, contenedor: $('agentes-lista'), globo: $('globo-agentes'), pendientes: $('pendientes-pc'),
+  alCambiar: l => { escena.sistemas(l); pintarBarraHijos(); }});
+
+/* Encuadre de la cámara: Principal, Todos o un sistema. Tocar el sistema ya encuadrado abre su ficha. Sin WebGL (2D) abre la ficha. */
+let encuadre = 'principal';
+function encuadrarEn(id) {
+  if (!escena.volar(id) && id !== 'principal' && id !== 'todos') { agentesUI.abrirFicha(id); return; }
+  encuadre = id; pintarBarraHijos();
+}
+function tocarSistema(id) { if (encuadre === id) agentesUI.abrirFicha(id); else encuadrarEn(id); }
+function pintarBarraHijos() {
+  const l = agentesUI.lista, b = $('hijos-barra');
+  b.hidden = !l.length || sector !== 'orbes';
+  if (!l.length) { encuadre = 'principal'; return; }
+  if (encuadre !== 'principal' && encuadre !== 'todos' && !l.some(x => x.id === encuadre)) encuadre = 'principal';
+  const chip = (id, texto, estado, alTocar) => h('button', {type: 'button', class: 'chip-enc', 'aria-pressed': String(encuadre === id), 'data-e': estado ?? '', text: texto, onclick: alTocar});
+  b.replaceChildren(chip('principal', 'Principal', '', () => encuadrarEn('principal')), chip('todos', 'Todos', '', () => encuadrarEn('todos')),
+    ...l.map(s => chip(s.id, s.nombre, s.estado, () => tocarSistema(s.id))));
+}
+window.__agentes = agentesUI; // diagnóstico para las pruebas E2E
+let tSis = 0;
+/** Los sistemas cambian a menudo: se agrupa y se vuelve a leer lo que se ve (y el globo de la pestaña). */
+function refrescarSistemas() { if (!vinculado || tSis) return; tSis = setTimeout(() => { tSis = 0; agentesUI.refrescar(); }, 500); }
 function mostrar(v) {
   vista = v;
   for (const s of document.querySelectorAll('.vista')) s.hidden = s.id !== 'v-' + v;
@@ -531,6 +569,7 @@ function mostrar(v) {
   verMapas();
   sistema(false);
   if (v === 'actividad') cargarActividad();
+  if (v === 'agentes') agentesUI.cargar();
   if (v === 'control') cargarControl();
   pintar();
   if (v === 'chat') setTimeout(() => { $('mensajes').scrollTop = $('mensajes').scrollHeight; }, 90);
@@ -553,6 +592,7 @@ function irSector(s) {
   for (const b of $('sectores').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.s === s));
   $('escena').hidden = $('pildora').hidden = s !== 'orbes';
   $('cerebro').hidden = s === 'orbes';
+  pintarBarraHijos();
   verMapas();
   cerebros.mostrar(s === 'orbes' ? null : s);
 }
@@ -639,6 +679,16 @@ function panelAjustes() {
   // Avisos con la app cerrada: el servicio nativo (foreground service) hace el trabajo; aquí solo se manda el estado.
   const nativo = cap().Lince;
   const estadoAvisos = h('p', {class: 'vacio', id: 'avisos-estado'});
+  // Batería: Android puede retrasar los avisos con la pantalla apagada. Se explica aquí y se pide una sola vez, al encender el servicio.
+  const bateria = h('div', {class: 'opcion campo', hidden: ''});
+  const pintarBateria = async () => {
+    const libre = nativo?.bateria ? (await nativo.bateria().catch(() => ({libre: true}))).libre : true;
+    bateria.hidden = libre || !ajustes.avisoCerrada;
+    if (bateria.hidden) return;
+    bateria.replaceChildren(h('small', {text: 'Android puede retrasar los avisos con la pantalla apagada. Permite que Lince use batería sin restricciones.'}),
+      h('button', {class: 'btn peq', type: 'button', text: 'Permitir sin restricciones', onclick: async () => { localStorage.setItem('lince.bateria-pedida', '1'); await nativo.pedirBateria().catch(() => {}); }}));
+    if (!localStorage.getItem('lince.bateria-pedida')) { localStorage.setItem('lince.bateria-pedida', '1'); nativo.pedirBateria().catch(() => {}); }
+  };
   const pintarAvisos = () => {
     estadoAvisos.textContent = !ajustes.avisoCerrada ? 'Detenido: Lince no avisa con la app cerrada.'
       : avisosNativos.vencido ? 'En pausa: Android limita los avisos en segundo plano a 6 h. Vuelve a abrir Lince para reanudarlos.'
@@ -651,6 +701,7 @@ function panelAjustes() {
       if (i.checked && pedir && !(await pedir())) { i.checked = false; return; }
       cambiar(clave, i.checked);
       await empujarAvisos(); pintarAvisos();
+      if (clave === 'avisoCerrada') pintarBateria();
     });
     return h('label', {class: 'opcion'}, i, etiqueta);
   };
@@ -687,7 +738,7 @@ function panelAjustes() {
     disp.append(h('button', {class: 'btn peligro', type: 'button', text: 'Desvincular este dispositivo', onclick: async ev => {
       const b = ev.currentTarget;
       if (!b.dataset.seguro) { b.dataset.seguro = '1'; b.textContent = 'Toca otra vez para desvincular'; return; }
-      if ((await accion('/api/movil/yo', 'DELETE'))?.ok) { hoja.close(); desvinculado(); }
+      if ((await accion('/api/movil/yo', 'DELETE'))?.ok) { hoja.close(); desvinculado(true); }
     }}));
   }).catch(() => poner('Sin conexión con tu PC.'));
   const dirLista = modelos.filter(m => m.puede_dirigir);
@@ -708,6 +759,7 @@ function panelAjustes() {
   });
   pintarAvisos();
   leerEstadoAvisos().then(pintarAvisos);
+  pintarBateria();
   return [
     ...(modelos.length ? grupo('Director',
       h('label', {class: 'opcion campo'}, 'Director global', dirGlobalSel),
@@ -723,7 +775,7 @@ function panelAjustes() {
       marca('enviarVoz', 'Enviar al terminar de hablar'), marca('vibrar', 'Vibración'),
       marca('notificar', 'Notificaciones (con la app abierta)', async () => { const si = await pedirNotificaciones(); if (!si) toast('No se dio permiso para notificaciones.'); return si; })),
     ...grupo('Avisos del PC',
-      ...(nativo?.avisosActivar ? [marcaAviso('avisoCerrada', 'Avisar con la app cerrada', pedirNotificaciones), estadoAvisos] : []),
+      ...(nativo?.avisosActivar ? [marcaAviso('avisoCerrada', 'Avisar con la app cerrada', pedirNotificaciones), estadoAvisos, bateria] : []),
       marcaAviso('avisarTermino', 'Cuando un agente termina'), marcaAviso('avisarFallo', 'Cuando algo falla'),
       marcaAviso('avisarAprobacion', 'Cuando pide tu aprobación')),
     ...grupo('Tu PC', h('p', {class: 'vacio', text: location.origin}),
@@ -775,6 +827,7 @@ async function arrancar() {
     const [a, s] = await Promise.all([leer('/api/agentes'), leer('/api/sesiones')]);
     agentes = a.agentes; modelos = a.modelos ?? []; director = a.director; directorModelo = a.director_modelo ?? null; porId = new Map(a.agentes.map(x => [x.id, x]));
     sesiones = s; pc(true);
+    agentesUI.cargar(); // el globo de «esperan tu OK»
     const previa = activa ?? localStorage.getItem('lince.activa');
     elegir(sesiones.some(x => x.id === previa) ? previa : sesiones[0]?.id);
     enviarBorrador();

@@ -82,6 +82,11 @@ body.reducir #carga{transition:none}
   <div class="saldos" id="saldos" role="group" aria-label="Cuotas de IA"><i class="esq esq-circ" aria-hidden="true"></i><i class="esq esq-circ" aria-hidden="true"></i><i class="esq esq-circ" aria-hidden="true"></i></div>
   <span class="conn" id="conn"><i></i><span id="conn-t">conectando</span></span>
   <button type="button" class="tb-btn" id="btn-config" aria-label="Configuración" title="Configuración">⚙</button>
+  <div class="tb-desp" id="desp-paneles">
+  <button type="button" class="tb-btn tb-desp-btn" aria-expanded="false" aria-controls="desp-paneles-items" aria-label="Paneles: mostrar u ocultar los cajones" title="Paneles (izquierdo Ctrl+B · abajo Ctrl+J · derecho Ctrl+Alt+B)">
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 2.5v11M6 9h8.5" stroke="currentColor" stroke-width="1.2"/></svg>
+  </button>
+  <span class="tb-desp-items" id="desp-paneles-items">
   <button type="button" class="tb-btn" id="t-izq" aria-pressed="true" aria-label="Cajón izquierdo (Ctrl+B)" title="Cajón izquierdo (Ctrl+B)">
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect class="relleno-i" x="1.5" y="2.5" width="4.5" height="11" fill="currentColor"/></svg>
   </button>
@@ -91,12 +96,21 @@ body.reducir #carga{transition:none}
   <button type="button" class="tb-btn" id="t-der" aria-pressed="true" aria-label="Cajón derecho (Ctrl+Alt+B)" title="Cajón derecho (Ctrl+Alt+B)">
     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect class="relleno-i" x="10" y="2.5" width="4.5" height="11" fill="currentColor"/></svg>
   </button>
-  <button type="button" class="tb-btn" id="btn-solo" aria-label="Solo 3D (Ctrl+.)" title="Solo 3D (Ctrl+.)">
+  </span>
+  </div>
+  <div class="tb-desp" id="desp-vistas">
+  <button type="button" class="tb-btn tb-desp-btn" aria-expanded="false" aria-controls="desp-vistas-items" aria-label="Vistas: solo 3D y cine" title="Vistas: solo 3D (Ctrl+.) y cine (Ctrl+Alt+C)">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="4.2" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(-25 12 12)"/><path d="M10 9.2v5.6l4.8-2.8z" fill="currentColor"/></svg>
+  </button>
+  <span class="tb-desp-items" id="desp-vistas-items">
+  <button type="button" class="tb-btn" id="btn-solo" aria-pressed="false" aria-label="Solo 3D (Ctrl+.)" title="Solo 3D: esconde los paneles; púlsalo otra vez para volver a verlos (Ctrl+.)">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="4.2" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(-25 12 12)"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
   </button>
-  <button type="button" class="tb-btn" id="btn-cine" aria-pressed="false" aria-label="Modo cine (Ctrl+Alt+C)" title="Modo cine: la cámara recorre sola los sistemas (Ctrl+Alt+C). Cualquier toque lo detiene">
+  <button type="button" class="tb-btn" id="btn-cine" aria-pressed="false" aria-label="Cine (Ctrl+Alt+C)" title="Cine: recorre Órbitas, cada sistema, Memoria, MCP, Historial y Archivos; da una vuelta lenta de 15 s en cada uno (Ctrl+Alt+C). Cualquier toque lo detiene">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 10.5 21 8v8l-5-2.5z" fill="currentColor"/></svg>
   </button>
+  </span>
+  </div>
   <div class="menu-wrap">
     <button type="button" class="tb-btn" id="btn-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Más opciones" title="Más opciones">⋯</button>
     <div class="menu" id="menu" role="menu" hidden>
@@ -203,7 +217,7 @@ body.reducir #carga{transition:none}
     </form>
   </div>
   <div class="modulo insp" id="m-insp">
-    <div class="insp-cab"><h3 id="i-nom"></h3><span class="mod" id="i-mod"></span><span class="pill" id="i-est" data-e="inactivo">inactivo</span>
+    <div class="insp-cab"><h3 id="i-nom"></h3><span class="mod" id="i-mod"></span><select class="i-llm" id="i-llm" aria-label="Modelo (LLM) de este agente" title="Cambiar el LLM de este agente" hidden></select><span class="pill" id="i-est" data-e="inactivo">inactivo</span>
       <button class="btn peq i-pw" id="i-pw" type="button" hidden>Apagar</button>
       <button class="x" id="i-x" aria-label="Cerrar inspector (Esc)" type="button">×</button></div>
     <div class="filtro" id="i-filtro" hidden></div>

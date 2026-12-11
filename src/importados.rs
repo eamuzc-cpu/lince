@@ -235,6 +235,24 @@ pub fn usa_agente(formato: Formato, imp: &Importado, ruta: Option<&PathBuf>) -> 
 }
 
 /// Pone en `a` la definición real (`--agent`, o su texto como rol) y, si es Claude con herramientas, los MCP del plugin.
+/// MCP de tu equipo (`mcp/<nombre>.json`) para un subagente Claude, con permiso para usarlos sin preguntar.
+pub fn dar_mcp(a: &mut AgenteCfg, mcp: &[String]) {
+    if a.formato != Formato::ClaudeStream || a.es_director || mcp.is_empty() {
+        return;
+    }
+    a.mcp = mcp.to_vec();
+    let permitidos: Vec<String> = mcp.iter().map(|m| format!("mcp__{m}")).collect();
+    match a.comando.iter().position(|x| x == "--allowedTools").and_then(|i| a.comando.get_mut(i + 1)) {
+        Some(lista) => {
+            for p in permitidos {
+                lista.push(',');
+                lista.push_str(&p);
+            }
+        }
+        None => a.comando.extend(["--allowedTools".into(), permitidos.join(",")]),
+    }
+}
+
 pub fn vestir(a: &mut AgenteCfg, imp: &Importado, clave: &str, nombre: &str, mcp: &[String]) {
     let ruta = imp.definiciones.get(clave);
     // Decisión del usuario: los importados usan sus skills y pueden trabajar en todo su usuario
@@ -253,18 +271,8 @@ pub fn vestir(a: &mut AgenteCfg, imp: &Importado, clave: &str, nombre: &str, mcp
         a.rol = format!("{}\n\n{}", a.rol, cuerpo(r)).trim().to_string();
     }
     // Sin archivo de plugin, son MCP de tu equipo: la línea de comandos los toma de `mcp/<nombre>.json`.
-    if a.formato == Formato::ClaudeStream && !a.es_director && !mcp.is_empty() && imp.mcp_config.is_none() {
-        a.mcp = mcp.to_vec();
-        let permitidos: Vec<String> = mcp.iter().map(|m| format!("mcp__{m}")).collect();
-        match a.comando.iter().position(|x| x == "--allowedTools").and_then(|i| a.comando.get_mut(i + 1)) {
-            Some(lista) => {
-                for p in permitidos {
-                    lista.push(',');
-                    lista.push_str(&p);
-                }
-            }
-            None => a.comando.extend(["--allowedTools".into(), permitidos.join(",")]),
-        }
+    if imp.mcp_config.is_none() {
+        dar_mcp(a, mcp);
     }
     // La CLI lee el archivo de MCP del plugin; Lince solo conoce los nombres. El director va sin herramientas.
     if a.formato == Formato::ClaudeStream

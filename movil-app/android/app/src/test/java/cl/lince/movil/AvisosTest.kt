@@ -118,29 +118,37 @@ class AvisosTest {
         assertEquals(500, e.cuerpo.length)
     }
 
+    @Test
+    fun `leer lee vuelta y aid numericos y los deja en cero si faltan`() {
+        val entero = Avisos.leer("""{"t":"aviso_movil","tipo":"fallo","titulo":"x","vuelta":5,"aid":12}""")!!
+        assertEquals(5L, entero.vuelta)
+        assertEquals(12L, entero.aid)
+        val decimal = Avisos.leer("""{"t":"aviso_movil","tipo":"fallo","titulo":"x","vuelta":5.9,"aid":12.0}""")!!
+        assertEquals("un Double se trunca", 5L, decimal.vuelta)
+        assertEquals("un Double se trunca", 12L, decimal.aid)
+        val sinNumero = Avisos.leer("""{"t":"aviso_movil","tipo":"fallo","titulo":"x"}""")!!
+        assertEquals(0L, sinNumero.vuelta)
+        assertEquals(0L, sinNumero.aid)
+        val basura = Avisos.leer("""{"t":"aviso_movil","tipo":"fallo","titulo":"x","vuelta":"5","aid":null}""")!!
+        assertEquals("un texto no es un número", 0L, basura.vuelta)
+        assertEquals(0L, basura.aid)
+    }
+
     // --------------------------------------------------------- interruptores
 
     @Test
-    fun `un aviso anterior al arranque ya no se notifica`() {
-        assertFalse(Avisos.debeAvisar(aviso("termino", ts = 1_000), 2_000, abiertos))
-        assertTrue("el mismo instante del arranque sí vale", Avisos.debeAvisar(aviso("termino", ts = 2_000), 2_000, abiertos))
-        assertTrue(Avisos.debeAvisar(aviso("termino", ts = 3_000), 2_000, abiertos))
-    }
-
-    @Test
-    fun `sin evento o sin ts valido no hay aviso`() {
-        assertFalse(Avisos.debeAvisar(null, 0, abiertos))
-        assertFalse(Avisos.debeAvisar(aviso("termino", ts = 0), 0, abiertos))
+    fun `sin evento no hay aviso`() {
+        assertFalse(Avisos.debeAvisar(null, abiertos))
     }
 
     @Test
     fun `cada tipo respeta su interruptor`() {
         val soloTermino = Avisos.Interruptores(termino = true, fallo = false, aprobacion = false)
-        assertTrue(Avisos.debeAvisar(aviso("termino"), 0, soloTermino))
-        assertFalse(Avisos.debeAvisar(aviso("fallo"), 0, soloTermino))
-        assertFalse(Avisos.debeAvisar(aviso("aprobacion"), 0, soloTermino))
-        assertFalse(Avisos.debeAvisar(aviso("termino"), 0, cerrados))
-        assertFalse("un tipo desconocido no se avisa nunca", Avisos.debeAvisar(aviso("otro"), 0, abiertos))
+        assertTrue(Avisos.debeAvisar(aviso("termino"), soloTermino))
+        assertFalse(Avisos.debeAvisar(aviso("fallo"), soloTermino))
+        assertFalse(Avisos.debeAvisar(aviso("aprobacion"), soloTermino))
+        assertFalse(Avisos.debeAvisar(aviso("termino"), cerrados))
+        assertFalse("un tipo desconocido no se avisa nunca", Avisos.debeAvisar(aviso("otro"), abiertos))
     }
 
     // ---------------------------------------------------------- cookie

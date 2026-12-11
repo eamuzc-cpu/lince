@@ -10,6 +10,7 @@ let sondas = null; // las geometrías de la sonda, una sola vez para toda la esc
 
 export function crearSistemaSolar(ctx, opc) {
   const {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota, reducir} = ctx;
+  const sobrio = () => reducir() || M.nivel?.() === 1; // gráficos bajos: sin adornos (ondas, chispas, gravedad); lo que informa se queda
   const colores = {ambar: new THREE.Color('#E59A38'), cian: new THREE.Color('#4CC9B0'), berm: new THREE.Color('#D9534F'), linea: new THREE.Color(0x3a474b)};
   const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), v3 = new THREE.Vector3(), cero = new THREE.Vector3(), cTmp = new THREE.Color();
   const EJE_Z = new THREE.Vector3(0, 0, 1);
@@ -26,19 +27,9 @@ export function crearSistemaSolar(ctx, opc) {
   nucleo.add(nucleoMesh, brillo, jaula1, jaula2, haloN);
   const N = {mesh: nucleoMesh, id: opc.id, jaulas: [jaula1, jaula2], halo: haloN, brillo, pulso: -9};
 
-  // Aros que miran a la cámara (v25): la cuota del director que se vacía y el cronómetro de un planeta frenado.
+  // Aro que mira a la cámara (v25): el cronómetro de un planeta frenado. El anillo de cuota del director se quitó a pedido.
   const arco = (r, grosor, fr) => new THREE.RingGeometry(r, r + grosor, 96, 1, Math.PI / 2, Math.max(.001, fr) * Math.PI * 2);
   const plano = color => new THREE.MeshBasicMaterial({color, transparent: true, opacity: .9, side: THREE.DoubleSide, depthWrite: false});
-  const anillo = new THREE.Mesh(arco(47, 1.6, 1), plano(colores.cian)); anillo.visible = false; grupo.add(anillo);
-  let anilloV = 1;
-  function pintarAnillo(resta) {
-    anillo.visible = resta !== null;
-    if (resta === null) return;
-    const q = Math.round(resta * 100) / 100;
-    if (q !== anilloV) { anilloV = q; anillo.geometry.dispose(); anillo.geometry = arco(47, 1.6, q); }
-    anillo.material.color.copy(q <= .15 ? colores.berm : q <= .4 ? colores.ambar : colores.cian);
-    anillo.quaternion.copy(camera.quaternion);
-  }
   function soltarEclipse(nd) {
     if (!nd.ecl) return;
     for (const m of [nd.ecl.sombra, nd.ecl.aro]) { m.geometry.dispose(); m.material.dispose(); m.removeFromParent(); }
@@ -136,6 +127,11 @@ export function crearSistemaSolar(ctx, opc) {
     const th0 = (i / total) * 6.2832 + (esCrit ? .8 : 0);
     orbita.add(mesh);
     const hl = halo(color, radio * 5, .15); mesh.add(hl);
+    // Logo del agente (p. ej. Hermes): una silueta oscura y translúcida sobre el orbe, como una sombra.
+    if (a.logo) {
+      const sombra = new THREE.Sprite(new THREE.SpriteMaterial({map: a.logo, color: 0x07090a, transparent: true, opacity: .62, depthTest: false, depthWrite: false}));
+      sombra.scale.setScalar(radio * 1.75); sombra.renderOrder = 3; mesh.add(sombra);
+    }
     const eNodo = opc.etiqueta(a, false), lab = rotulo(eNodo); lab.position.set(0, -(radio + 4), 0); lab.center.set(.5, 0); mesh.add(lab);
     const linea = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]),
       new THREE.LineBasicMaterial({color: 0x3a474b, transparent: true, opacity: .55}));
@@ -218,11 +214,13 @@ export function crearSistemaSolar(ctx, opc) {
     for (const v of etArch) v.et.removeFromParent();
     etArch.length = 0;
   }
+  /** Mensaje enviado al director: una onda grande sale del núcleo (v30). */
+  const oir = () => { if (sobrio()) return; N.pulso = M.t; onda(N.mesh, colores.ambar, 110); M.efectos.oir = (M.efectos.oir ?? 0) + 1; };
   const escribe = id => { const nd = nodos.get(id); if (nd && !reducir()) { nd.escribio = M.t; M.efectos.escribe++; } };
   /** Onda de archivo tocado: un anillo sale del orbe y el nombre del archivo se ve un instante. */
   function archivo(id, texto) {
     const nd = nodos.get(id) ?? (id === opc.id ? N : null);
-    if (!nd || reducir()) return;
+    if (!nd || sobrio()) return;
     M.efectos.ondaArch++;
     onda(nd.mesh, nd.color ?? colores.ambar, 46);
     while (etArch.length >= 4) etArch.shift().et.removeFromParent(); // pocas a la vez: tres agentes editando no tapan el mapa
@@ -232,7 +230,7 @@ export function crearSistemaSolar(ctx, opc) {
   }
   /** Agente nuevo: el orbe nace en el núcleo y sale en espiral a su órbita. */
   const nacer = id => {
-    const nd = nodos.get(id); if (!nd || reducir()) return;
+    const nd = nodos.get(id); if (!nd || sobrio()) return;
     nd.nace = M.t; M.efectos.nace++;
     // Sale como una chispa del núcleo de SU director (sea el principal o un hijo) y frena hasta su órbita.
     N.pulso = M.t; N.mesh.getWorldPosition(v1);
@@ -240,7 +238,7 @@ export function crearSistemaSolar(ctx, opc) {
   };
   /** Cambio de cuenta: el halo del agente recibe un barrido del color de la cuenta vieja al de la nueva. */
   function barrido(id, de, a) {
-    const nd = nodos.get(id); if (!nd || reducir()) return;
+    const nd = nodos.get(id); if (!nd || sobrio()) return;
     nd.barrido = {t0: M.t, de: new THREE.Color(de), a: new THREE.Color(a)}; M.efectos.barrido++;
     onda(nd.mesh, nd.barrido.a, 40);
   }
@@ -251,10 +249,15 @@ export function crearSistemaSolar(ctx, opc) {
       if (!reducir()) nd.th0 += nd.w * dt * vista.vel;
       let rr = nd.r, ang = nd.th0;
       if (nd.nace !== null) { // agente nuevo: nace en el núcleo y sale en espiral hasta su órbita (el aro se abre con él)
-        const k = Math.min(1, (t - nd.nace) / 2.4), e = 1 - (1 - k) ** 3;
+        const k = Math.min(1, Math.max(0, (t - nd.nace) / 2.4)), e = 1 - (1 - k) ** 3; // nace en el futuro: espera dentro del núcleo
         rr = nd.r * e; ang = nd.th0 - (1 - e) * 9.4; nd.nk = .15 + .85 * e; nd.aro.scale.setScalar(Math.max(.001, e));
         if (k >= 1) nd.nace = null;
       } else if (nd.nk !== 1) { nd.nk = 1; nd.aro.scale.setScalar(1); }
+      // Gravedad por carga (v30): con trabajo se acerca al director (72 % del radio); libre, vuelve despacio a su órbita.
+      const meta = nd.estado === 'trabajando' || nd.estado === 'pensando' ? .72 : 1;
+      nd.g = sobrio() ? meta : (nd.g ?? 1) + (meta - (nd.g ?? 1)) * Math.min(1, dt * (meta < 1 ? .9 : .35));
+      if (Math.abs(nd.g - meta) < .001) nd.g = meta;
+      rr *= nd.g; if (nd.nace === null) nd.aro.scale.setScalar(nd.g);
       nd.mesh.position.set(Math.cos(ang) * rr, 0, Math.sin(ang) * rr);
       nd.tb = Math.max(0, 1 - (t - nd.temblor)); // 1 s de temblor tras fallar (el desplazamiento se suma después de fijar la posición)
       if (nd.tb > 0) { nd.mesh.position.x += Math.sin(t * 95) * nd.tb * 2.6; nd.mesh.position.y += Math.cos(t * 80) * nd.tb * 2.6; }
@@ -323,15 +326,29 @@ export function crearSistemaSolar(ctx, opc) {
       }
     });
     escalar(N, dNucleo);
-    pintarAnillo(vista.restante ?? null);
     // Órbitas con profundidad: solo si la cámara se movió, cerca del sistema y de calidad media para arriba.
     if (vista.detalle && (M.calidadEscena?.() ?? 3) >= 3 && camera.position.distanceToSquared(camAros) > 4) {
       camAros.copy(camera.position);
       nodos.forEach(nd => forma(nd.aro, nd.orbita, dNucleo, 0));
     }
-    const popN = Math.max(0, 1 - (t - N.pulso) / .6);
-    N.mesh.scale.setScalar((vista.piensa && !reducir() ? 1 + .08 * Math.sin(t * 5) : 1 + (reducir() ? 0 : .02 * Math.sin(t * 1.5))) + (reducir() ? 0 : popN * .2));
-    N.halo.material.opacity = (vista.piensa ? .95 : .7) * vista.atenuado(opc.id);
+    const popN = Math.max(0, 1 - (t - N.pulso) / .6), tec = reducir() ? 0 : Math.max(0, 1 - (t - (vista.tecla ?? -9)) / .25); // tecla: el director te escucha (v30)
+    // Masa por cuota (v31): cuota llena = sol grande y de su color; poca cuota = chico y apagándose al rojo.
+    // Al renovarse la cuota o cambiar de cuenta, el sol renace: se infla, destella y suelta dos ondas.
+    const resta = vista.restante ?? null, metaMasa = resta === null ? 1 : .55 + .75 * resta;
+    if (N.masa === undefined) { N.masa = metaMasa; N.resta = resta; N.cuenta = vista.cuentaDir; N.renace = -9; }
+    if ((resta !== null && N.resta !== null && resta - N.resta > .25) || (vista.cuentaDir && N.cuenta && vista.cuentaDir !== N.cuenta)) {
+      N.renace = t; M.efectos.renace = (M.efectos.renace ?? 0) + 1;
+      if (!sobrio()) { onda(N.mesh, colores.ambar, 140); setTimeout(() => onda(N.mesh, colores.ambar, 220), 260); }
+    }
+    N.resta = resta; N.cuenta = vista.cuentaDir ?? N.cuenta;
+    N.masa += (metaMasa - N.masa) * (reducir() ? 1 : Math.min(1, dt * 1.5));
+    const ren = Math.max(0, 1 - (t - N.renace) / 1.6), inflar = sobrio() ? 0 : Math.sin(Math.min(1, (t - N.renace) / 1.6) * Math.PI) * .35 * (ren > 0 ? 1 : 0);
+    const rojo = resta === null ? 0 : Math.min(1, Math.max(0, (.4 - resta) / .4)) * (1 - ren);
+    N.tintes ??= [N.mesh, N.brillo, ...N.jaulas, N.halo].map(o => [o.material.color, o.material.color.clone()]);
+    for (const [c, base] of N.tintes) c.copy(base).lerp(colores.berm, rojo * .85).multiplyScalar(1 - rojo * .3 + ren * .4);
+    nucleo.scale.setScalar(N.masa + inflar); // todo el sol (esfera, jaulas y halo) gana o pierde masa
+    N.mesh.scale.setScalar((vista.piensa && !reducir() ? 1 + .08 * Math.sin(t * 5) : 1 + (reducir() ? 0 : .02 * Math.sin(t * 1.5))) + (reducir() ? 0 : popN * .2) + tec * .045);
+    N.halo.material.opacity = Math.min(1, (vista.piensa ? .95 : .7) + tec * .2 + ren * .3) * vista.atenuado(opc.id) * (1 - rojo * .4);
     for (let i = pulsos.length - 1; i >= 0; i--) { // partículas
       const p = pulsos[i], k = Math.min(1, (t - p.t0) / p.dur);
       posMundo(p.id, v1).sub(centro);
@@ -380,7 +397,7 @@ export function crearSistemaSolar(ctx, opc) {
     grupo.removeFromParent();
   }
 
-  return {grupo, centro, nucleo: N, nodos, pulsos, cuadro, pulso, limpiar, escribe, archivo, nacer, barrido, agregar, quitar, recolorear, posMundo, destruir,
+  return {grupo, centro, nucleo: N, nodos, pulsos, cuadro, pulso, limpiar, escribe, oir, archivo, nacer, barrido, agregar, quitar, recolorear, posMundo, destruir,
     objetivos: () => [N.mesh, ...[...nodos.values()].map(nd => nd.mesh)],
     idDe: mesh => mesh === N.mesh ? opc.id : [...nodos.values()].find(nd => nd.mesh === mesh)?.id};
 }

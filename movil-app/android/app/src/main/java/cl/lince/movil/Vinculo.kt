@@ -24,7 +24,7 @@ object Vinculo {
     class Canje(val token: String?, val error: String?)
 
     private const val ALIAS = "lince_token"
-    private const val CLAVE = "token_cifrado"
+    internal const val CLAVE = "token_cifrado"
 
     private fun clave(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -68,7 +68,20 @@ object Vinculo {
         }
     }
 
-    /** Pone el token como cookie del WebView (año de vida) y la fuerza a disco. */
+    /**
+     * «Desvincular» de verdad: la copia nativa se borra entera (token cifrado, dirección del PC, cursor de avisos y el interruptor
+     * de avisos) y también la cookie. Sin esto, al abrir de nuevo `MainActivity` volvería a poner la cookie revocada.
+     */
+    fun olvidar(c: Context) {
+        val p = prefs(c)
+        val origen = p.getString(ConexionActivity.URL_PC, null)
+        val e = p.edit()
+        Olvido.CLAVES.forEach { e.remove(it) }
+        e.putBoolean(Avisos.PREF_ACTIVO, false).apply()
+        borrar(c, origen)
+    }
+
+    /** Pone el token como cookie del WebView (90 días de vida, como en el PC) y la fuerza a disco. */
     fun poner(origen: String, token: String) {
         val m = CookieManager.getInstance()
         m.setAcceptCookie(true)

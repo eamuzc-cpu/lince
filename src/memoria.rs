@@ -294,6 +294,9 @@ impl Memoria {
     }
 
     pub async fn guardar_sesion(&self, cuenta: &str, sesion: &str) {
+        // La carpeta pudo no crearse nunca (pestaña que no pasó por `iniciar`) o borrarse con la pestaña abierta: sin ella se
+        // perdía el id y el director olvidaba la conversación al siguiente mensaje (os error 3 en lince.log).
+        let _ = fs::create_dir_all(&self.dir).await;
         if let Err(e) = fs::write(self.archivo_sesion(cuenta), sesion).await {
             crate::registro(&format!("no se pudo guardar la sesión del director: {e}"));
         }

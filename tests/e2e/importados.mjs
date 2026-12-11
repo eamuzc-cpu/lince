@@ -1,4 +1,4 @@
-// E2E v26: importar «agente-beta» (instalado en un HOME falso, con CLIs falsas), verlo nacer en LA MISMA escena de Órbitas con
+﻿// E2E v26: importar «agente-beta» (instalado en un HOME falso, con CLIs falsas), verlo nacer en LA MISMA escena de Órbitas con
 // sus subagentes y MCP, encargarle tareas, y que el Director principal lo reconforme. Deja las capturas en .equipo/.
 //
 //   node tests/e2e/importados.mjs     Variables: LINCE_EXE (por defecto target/debug/lince.exe)
@@ -104,6 +104,7 @@ try {
     };
   });
   pag = await ctx.newPage();
+  await pag.addInitScript(() => localStorage.setItem('lince.sistemas-abiertos', '{"*":true}')); // v29: tarjetas de Sistemas desplegadas
   const errores = [];
   pag.on('pageerror', e => errores.push(e.message));
   await pag.goto(URL_);
@@ -113,7 +114,7 @@ try {
   const vista = tipo => pag.waitForFunction(x => window.__lince.M.vista.tipo === x && !window.__lince.M.viaje && !window.__lince.M.lanzamiento, tipo, {timeout: 30000});
 
   // Importar con un clic desde la pestaña Agentes.
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await pag.click('#agentes button:has-text("Importar…")');
   await pag.selectOption('#ag-i-agente', 'agente-beta');
   await pag.click('.modal button:has-text("Importar")');
@@ -141,7 +142,7 @@ try {
   assert.equal(await pag.evaluate(() => window.__webgl), 1, 'un solo lienzo WebGL');
   await dormir(2500);
   await captura('e-agente-beta');
-  await pag.click('button.d-tab[aria-label="Agentes"]');
+  await pag.click('button.d-tab[aria-label="Sistemas"]');
   await vista('global');
   await dormir(1500);
   await captura('d-juntos');
