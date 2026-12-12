@@ -1,4 +1,4 @@
-﻿# Copia a una carpeta aparte SOLO lo permitido de un commit, la revisa y deja un repositorio git nuevo con un único commit.
+# Copia a una carpeta aparte SOLO lo permitido de un commit, la revisa y deja un repositorio git nuevo con un único commit.
 # No crea nada en GitHub ni añade remotos: publicar es decisión tuya.
 #
 #   powershell -ExecutionPolicy Bypass -File herramientas\exportar-publico.ps1 -NombreAutor "Tu Nombre" [-Destino D:\lince-publico] [-Commit HEAD]
@@ -21,7 +21,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # LISTA BLANCA: lo que no está aquí no sale (.equipo, docs, memoria, lince.toml, capturas, claude-aislado.json…).
 $permitido = @('src', 'ui', 'tests', 'movil-app', 'assets', 'agentes', 'instalador', 'herramientas', 'docs/media',
-    'Cargo.toml', 'Cargo.lock', 'build.rs', 'README.md', 'CONTRIBUTING.md', 'LICENSE', 'lince.ejemplo.toml', 'claude-aislado.ejemplo.json')
+    'Cargo.toml', 'Cargo.lock', 'build.rs', 'README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'lince.ejemplo.toml', 'claude-aislado.ejemplo.json')
 
 $Destino = [IO.Path]::GetFullPath($Destino)
 $dentro = $Destino.TrimEnd('\').ToLowerInvariant() + '\'
@@ -75,6 +75,16 @@ $lista = Get-Content $prohibidos -Encoding UTF8 | Where-Object { $_ -and -not $_
 $permitidos = @($lista | Where-Object { $_ -like 'PERMITIDO: *' } | ForEach-Object { $_.Substring(11).Trim() }) + @($NombreAutor) | Where-Object { $_ }
 $patrones = $lista | Where-Object { $_ -notlike 'PERMITIDO: *' }
 $archivos = Get-ChildItem $Destino -Recurse -File -Force
+# Librerías de terceros comparadas con su paquete original (npm): en estos archivos exactos, las siglas de 2 o 3 letras son
+# variables minificadas. Los nombres largos sí se buscan, y si el archivo cambia vuelve a revisarse entero.
+$originales = @(
+    '9A3CB00F264592A44C0E67C10198826F4A58B585D99E9469F40184E19820410C' # ui\vendor\monaco\vs\assets\ts.worker-UVPVlqGu.js
+    '790537262FC78A764E121E6B92B959BCD3F5C310B47D9D9B9E92E17FE0AF5336' # ui\vendor\monaco\ThirdPartyNotices.txt
+    'BC34AECDB29D5F51297784776A071DC9627C63B91F9E421D0C50D601F038227A' # ui\vendor\monaco\vs\editor-CG9c2pE-.js
+    '08FD9C9E3AE64576DAD42660A76563CBE34F4981690883048E5CA8F2ECC3E17B' # ui\vendor\monaco\vs\toggleHighContrast-CmI6H2gJ.js
+    'AEE635CD86FD718AF224D460E786422A76EEAE4C59719EB89F6925F9514D39E1' # ui\vendor\ruff\ruff_wasm_bg.wasm
+)
+$verificados = @($archivos | Where-Object { $_.FullName -like '*\ui\vendor\*' -and $originales -contains (Get-FileHash $_.FullName).Hash } | ForEach-Object { $_.FullName })
 $nombres = 0
 foreach ($p in $patrones) {
     $sensible = $p.StartsWith('(?-i)')
@@ -82,6 +92,7 @@ foreach ($p in $patrones) {
     foreach ($f in $archivos) {
         if ($f.Extension -in '.png', '.ico', '.woff2', '.jar', '.webp', '.gif', '.mp4', '.pdf') { continue }
         $relativo = $f.FullName.Substring($Destino.Length + 1)
+        if ($verificados -contains $f.FullName -and $rx.Replace('\b', '').Length -lt 5) { continue }
         foreach ($h in (Select-String -LiteralPath $f.FullName -Pattern $rx -CaseSensitive:$sensible -Encoding UTF8)) {
             # Tu nombre, puesto a propósito en la licencia y los créditos, no cuenta.
             $linea = $h.Line

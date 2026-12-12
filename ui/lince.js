@@ -12,13 +12,17 @@ import {notasEnChat} from '/notas-chat.js';
 import {crearDuelo} from '/duelo.js';
 import {crearAsteroides} from '/asteroides.js';
 import {crearVisuales} from '/visuales.js';
+import {crearMonitor} from '/monitor.js';
+import {crearEditor} from '/editor.js';
+import {crearCuotas} from '/cuotas.js';
 let VIS = null; // visuales v30 (palabras, resultado flotante, larga exposición, destello, cielo, cámara directora)
 const NS = 'http://www.w3.org/2000/svg';
 const $ = id => document.getElementById(id);
 let winReduce = false; // ¿Windows tiene apagados los «Efectos de animación»? (lo informa el servidor)
 let reducir = false; // «Siempre animado» es el defecto; Windows solo cuenta si la preferencia es «Seguir a Windows»
 let PREFS = null;
-let ATAJOS = {izq: 'Ctrl+B', abajo: 'Ctrl+J', der: 'Ctrl+Alt+B', solo3d: 'Ctrl+.', nueva: 'Ctrl+T', cerrar: 'Ctrl+W', enviar: 'Ctrl+Enter', cine: 'Ctrl+Alt+C'};
+let ATAJOS = {izq: 'Ctrl+B', abajo: 'Ctrl+J', der: 'Ctrl+Alt+B', solo3d: 'Ctrl+.', nueva: 'Ctrl+T', cerrar: 'Ctrl+W', enviar: 'Ctrl+Enter', cine: 'Ctrl+Alt+C',
+  rapido: 'Ctrl+P', buscar: 'Ctrl+Shift+F', terminal: 'Ctrl+Ñ', ia: 'Ctrl+I', ordenar: 'Alt+Shift+F'};
 const AMBAR = '#E59A38', CIAN = '#4CC9B0', BERM = '#D9534F';
 const BARRA = 42;
 
@@ -226,7 +230,10 @@ const ICONOS = {
   arch: 'M2 4.5h4l1.5 1.5H14v7H2z', camb: 'M5 3v7.5M5 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3zM11 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zM11 6v1.5a3 3 0 0 1-3 3H5',
   hist: 'M3.5 5.5A5 5 0 1 1 3 9M3.5 2.5v3h3M8 5.5V8l2 1.5',
   agentes: 'M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4M3 11.2c-1-1.7.8-4.4 4-6.2s6.4-2 7.4-.4-.8 4.4-4 6.2-6.4 2-7.4.4',
-  chat: 'M2.5 3h11v7.5H7L4 13.5v-3H2.5z', insp: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5l3 3', bit: 'M2 4h12M2 8h8M2 12h11', prev: 'M2 3h12v8H2zM6 13.5h4M8 11v2.5', sis: 'M2 12h2.5l2-6 3 8 2-5H14',
+  term: 'M2 3h12v10H2zM4.5 6l2 2-2 2M8.5 10h3', chat: 'M2.5 3h11v7.5H7L4 13.5v-3H2.5z', insp: 'M7 11.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM10.5 10.5l3 3', bit: 'M2 4h12M2 8h8M2 12h11', prev: 'M2 3h12v8H2zM6 13.5h4M8 11v2.5', sis: 'M2 12h2.5l2-6 3 8 2-5H14',
+  // menú del explorador (v33): mismo trazo de 1.3 que las pestañas
+  nuevoArch: 'M4 2h5l3 3v9H4zM9 2v3h3M8 8v4M6 10h4', nuevaCarp: 'M2 4.5h4l1.5 1.5H14v7H2zM8 8v3.5M6.25 9.75h3.5',
+  renombrar: 'M10.5 2.5l3 3L6 13H3v-3zM9 4l3 3', papelera: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9M7 7v4M9 7v4', ver: 'M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
 };
 function iconoModulo(id) {
   const svg = s('svg', {viewBox: '0 0 16 16', width: 14, height: 14, 'aria-hidden': 'true', class: 'ic'});
@@ -985,10 +992,12 @@ async function iniciar3D() {
     if (foco) { mira.position.copy(fp); const c = Math.min(1, (t - M.retTs) / .35); mira.scale.setScalar(40 * (1 + .7 * (1 - c * c))); mira.material.opacity = c; }
     else mira.material.opacity = 0;
     if (enOrbes) {
-      controls.target.lerp(fp, reducir ? 1 : .07);
+      // Suavizado por tiempo, no por cuadro: a 30 fps (Lince sin foco) la cámara llega igual que a 60.
+      const k = f => 1 - Math.pow(1 - f, dt * 60);
+      controls.target.lerp(fp, reducir ? 1 : k(.07));
       if (t - M.transicion < 1.4) {
         v1.copy(camera.position).sub(controls.target);
-        v1.setLength(v1.length() + (objetivoDist - v1.length()) * .06);
+        v1.setLength(v1.length() + (objetivoDist - v1.length()) * k(.06));
         camera.position.copy(controls.target).add(v1);
       }
     }
@@ -1037,6 +1046,9 @@ async function iniciar3D() {
         if (quieto) break;
       }
       for (const b of c) { b.e.ox = b.ox; b.e.oy = b.oy; }
+      // Una tarjeta de resultado tiene prioridad: la etiqueta que queda debajo se atenúa en vez de leerse a medias.
+      const res = [...document.querySelectorAll('.vis-res')].map(x => x.getBoundingClientRect());
+      els.forEach((el, i) => { const b = c[i]; el.classList.toggle('tapada', !!b && res.some(r => b.x + b.ox < r.right && b.x + b.ox + b.w > r.left && b.y + b.oy < r.bottom && b.y + b.oy + b.h > r.top)); });
     }
     for (const el of cajasVivas) {
       const e = empuje.get(el); if (!e) continue;
@@ -1053,7 +1065,7 @@ async function iniciar3D() {
   if (activa) { M.cambiarSesion(); repintarNodos(); } // la pestaña se eligió antes de que existiera la escena
   const base3d = {THREE, CSS2DObject, scene, camera, renderer, controls, M, h, contenedor: cont, reducir: () => reducir,
     prefs: () => ({calidad: PREFS?.apariencia.constelacion_calidad ?? 3, max: PREFS?.apariencia.constelacion_max_nodos ?? 0, girar: PREFS?.apariencia.constelacion_girar ?? true})};
-  CONST = crearArchivos({...base3d, sesion: () => activa?.id, tocadosHoy, puedeEnlazar: () => true, elegirCarpeta: alElegir => modalNueva({elegir: alElegir, titulo: 'Raíz del cerebro de archivos'}), alElegir: mostrarEnArbol, leer: abrirNota, adjuntar: adjuntarRuta, accionesNota: botonHistorial});
+  CONST = crearArchivos({...base3d, sesion: () => activa?.id, tocadosHoy, puedeEnlazar: () => true, elegirCarpeta: alElegir => modalNueva({elegir: alElegir, titulo: 'Raíz del cerebro de archivos'}), alElegir: mostrarEnArbol, leer: abrirNota, adjuntar: adjuntarRuta, accionesNota: ruta => [h('button', {type: 'button', class: 'c-btn', text: 'Abrir en pestaña', onclick: () => abrirEnPestana(ruta)}), ...botonHistorial(ruta)]});
   MEMO = crearArchivos({...base3d, sector: 'memoria', origen: ORIGEN_MEMORIA, paleta: PALETA_MEMORIA, piel: [.82, .6, .45], sesion: () => activa?.id,
     url: ses => `/api/sesiones/${ses}/constelacion/memoria`,
     leer: (ruta, nom) => abrirDoc(nom, ruta), leerTexto: (titulo, texto) => mostrarDoc('texto', titulo, '', Promise.resolve(texto)), adjuntar: adjuntarRuta,
@@ -1430,7 +1442,7 @@ async function poblarArbol(ul, ruta) {
   for (const e of entradas) {
     const rel = relDe(e.ruta);
     if (filtrando && !(e.dir ? dentroDe(rel).some(pasaArch) : pasaArch(S.toques.get(rel)))) continue;
-    const li = h('li', {role: 'treeitem', 'data-rel': rel, 'data-dir': e.dir ? '1' : '0'});
+    const li = h('li', {role: 'treeitem', 'data-rel': rel, 'data-dir': e.dir ? '1' : '0', 'data-ruta': e.ruta, 'data-nombre': e.nombre, draggable: 'true'});
     if (e.dir) {
       const b = h('button', {type: 'button', title: e.ruta, 'aria-expanded': 'false'}, h('span', {class: 'd', text: '▸ '}), e.nombre);
       const abrir = async () => {
@@ -1449,7 +1461,7 @@ async function poblarArbol(ul, ruta) {
       li.append(b);
       if (filtrando || S.abiertas.has(rel)) pendientes.push(abrir);
     } else {
-      li.append(h('button', {type: 'button', title: e.ruta + '\nDoble clic: ver en la vista previa', 'data-ruta': e.ruta, 'data-nombre': e.nombre, text: '  ' + e.nombre, onclick: () => abrirDelArbol(e.nombre, e.ruta, rel), ondblclick: () => abrirVista(e.ruta)}),
+      li.append(h('button', {type: 'button', title: e.ruta + '\nClic: abrir a pantalla completa', 'data-ruta': e.ruta, 'data-nombre': e.nombre, text: '  ' + e.nombre, onclick: ev => { if (ev.detail < 2) abrirEnPestana(e.ruta); }}),
         h('button', {type: 'button', class: 'ver-prev', title: 'Ver en la vista previa', 'aria-label': `Ver ${e.nombre} en la vista previa`, text: '👁', onclick: ev => { ev.stopPropagation(); abrirVista(e.ruta); }}));
     }
     if (!e.dir) li.querySelector(':scope > button')?.addEventListener('mouseenter', () => CONST?.destellar(e.ruta));
@@ -1463,13 +1475,81 @@ let turnoArbol = 0;
 async function cargarArbol() {
   if (!activa) return;
   const o = activa, mio = ++turnoArbol, nuevo = h('ul');
-  $('arch-ruta').textContent = o.carpeta; $('arch-ruta').title = o.carpeta;
+  $('arch-ruta').textContent = '\u200E' + o.carpeta; $('arch-ruta').title = o.carpeta; // con direction:rtl el «…» queda al principio y se ve el final de la ruta
   try { o.S.toques = new Map(Object.entries(await (await fetch(url('/tocados'))).json()).map(([ruta, t]) => [ruta.toLowerCase(), {...t, ruta}])); } catch (e) { /* sin marcas */ }
   if (activa !== o) return;
   await poblarArbol(nuevo, '');
   if (activa === o && mio === turnoArbol) $('arbol').replaceChildren(...nuevo.childNodes);
 }
 $('arch-filtro').addEventListener('change', cargarArbol);
+
+/* ---------- explorador: crear, renombrar, mover (arrastrar) y mandar a la papelera ---------- */
+async function opArchivo(cuerpo, hecho) {
+  try {
+    const r = await fetch(url('/archivos'), {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(cuerpo)});
+    if (!r.ok) { avisoFlotante(await r.text(), true); return; }
+    if (hecho) avisoFlotante(hecho);
+    if (cuerpo.destino) S.abiertas.add(relDe(cuerpo.destino)); // la carpeta de destino queda abierta para ver el resultado
+    cargarArbol();
+  } catch { avisoFlotante('Sin conexión con Lince', true); }
+}
+function pedirNombre(titulo, inicial = '', etiqueta = 'Aceptar', campoEtq = 'Nombre', largo = 100) {
+  return new Promise(res => abrirModal(titulo, (caja, cerrar) => {
+    const campo = h('input', {type: 'text', id: 'arch-nombre', spellcheck: 'false', maxlength: String(largo)}); campo.value = inicial;
+    const listo = () => { const v = campo.value.trim(); if (v) { cerrar(); res(v); } };
+    campo.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); listo(); } });
+    caja.append(h('div', {class: 'cuerpo ag-form'}, h('label', {for: 'arch-nombre', text: campoEtq}), campo),
+      h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cancelar', onclick: () => { cerrar(); res(null); }}),
+        h('button', {class: 'btn pri', type: 'button', text: etiqueta, onclick: listo})));
+    setTimeout(() => { campo.focus(); const p = inicial.lastIndexOf('.'); campo.setSelectionRange(0, p > 0 ? p : inicial.length); }, 30);
+  }));
+}
+/** Clic derecho en el árbol: sobre una carpeta o el fondo (la raíz), crear; sobre cualquier entrada, renombrar o borrar. */
+function menuArchivo(li, x, y) {
+  const m = $('menu-orbe'); if (!m || !activa) return;
+  const dir = li ? li.dataset.dir === '1' : true, ruta = li?.dataset.ruta ?? activa.carpeta, nombre = li?.dataset.nombre ?? activa.carpeta.split(/[\\/]/).pop();
+  const op = (texto, f, pel = false, ic = null) => h('button', {type: 'button', role: 'menuitem', class: pel ? 'pel' : '', onclick: () => { cerrarMenuOrbe(); f(); }}, ...(ic ? [iconoModulo(ic)] : []), texto);
+  const crear = carpeta => async () => { const n = await pedirNombre(carpeta ? `Nueva carpeta en «${nombre}»` : `Nuevo archivo en «${nombre}»`, '', 'Crear'); if (n) opArchivo({accion: carpeta ? 'crear-carpeta' : 'crear-archivo', destino: ruta, nombre: n}); };
+  m.replaceChildren(...[h('div', {class: 'dir-sec', text: nombre}),
+    dir ? op('Nuevo archivo…', crear(false), false, 'nuevoArch') : null, dir ? op('Nueva carpeta…', crear(true), false, 'nuevaCarp') : null,
+    li && !dir ? op('Abrir en el editor', () => EDITOR.abrirArchivo(ruta), false, 'arch') : null,
+    li && !dir ? op('Comparar con el último commit', () => EDITOR.abrirDiff({ruta}), false, 'camb') : null,
+    li && !dir ? op('Ver en el inspector', () => abrirDelArbol(nombre, ruta, li.dataset.rel), false, 'insp') : null,
+    !li ? op('Abrir una terminal aquí', () => EDITOR.abrirTerminal(), false, 'term') : null,
+    li && !dir && /\.html?$/i.test(ruta) ? op('Ver página en pestaña', () => EDITOR.abrirWeb(ruta), false, 'prev') : null,
+    li && !dir ? op('Ver en vista previa', () => abrirVista(ruta), false, 'ver') : null,
+    !li ? op('Abrir página web…', async () => { const u = await pedirNombre('Abrir página web en una pestaña', 'https://', 'Abrir', 'Dirección', 2000); if (u) EDITOR.abrirWeb(/^https?:\/\//i.test(u) ? u : 'https://' + u); }, false, 'prev') : null,
+    li ? op('Renombrar…', async () => { const n = await pedirNombre(`Renombrar «${nombre}»`, nombre, 'Renombrar'); if (n && n !== nombre) opArchivo({accion: 'renombrar', ruta, nombre: n}); }, false, 'renombrar') : null,
+    li ? h('hr') : null,
+    li ? op('Mover a la papelera', async () => { if (await confirmar('Mover a la papelera', `«${nombre}»${dir ? ' y todo lo que contiene' : ''} se va a la Papelera de reciclaje de Windows. Desde ahí se puede restaurar.`, 'Mover a la papelera')) opArchivo({accion: 'papelera', ruta}, `«${nombre}» está en la papelera`); }, true, 'papelera') : null,
+  ].filter(Boolean));
+  m.hidden = false;
+  // En el cursor (4 px al lado), sin salirse de la ventana; la fila elegida queda marcada mientras el menú está abierto.
+  m.style.left = Math.max(8, Math.min(x + 4, innerWidth - m.offsetWidth - 8)) + 'px'; m.style.top = Math.max(8, Math.min(y + 4, innerHeight - m.offsetHeight - 8)) + 'px';
+  document.querySelector('#arbol li.menu-sobre')?.classList.remove('menu-sobre'); li?.classList.add('menu-sobre');
+  m.querySelector('button')?.focus();
+}
+$('arbol').addEventListener('contextmenu', ev => { ev.preventDefault(); menuArchivo(ev.target.closest('li[data-ruta]'), ev.clientX, ev.clientY); });
+// Arrastrar una entrada sobre una carpeta (o al fondo del árbol = la raíz) la mueve ahí.
+let arrastrando = null;
+$('arbol').addEventListener('dragstart', ev => {
+  const li = ev.target.closest('li[data-ruta]'); if (!li) return;
+  arrastrando = li.dataset.ruta; ev.dataTransfer.setData('text/plain', arrastrando); ev.dataTransfer.effectAllowed = 'move'; li.classList.add('arrastra');
+});
+$('arbol').addEventListener('dragend', ev => { ev.target.closest?.('li')?.classList.remove('arrastra'); arrastrando = null; $('arbol').querySelectorAll('.suelta').forEach(x => x.classList.remove('suelta')); });
+const destinoDe = ev => { const li = ev.target.closest('li[data-dir="1"]'); return li ? {el: li, ruta: li.dataset.ruta} : {el: $('arbol'), ruta: activa?.carpeta}; };
+$('arbol').addEventListener('dragover', ev => {
+  if (!arrastrando) return;
+  const d = destinoDe(ev); if (!d.ruta || d.ruta === arrastrando || d.ruta.startsWith(arrastrando + '\\')) return;
+  ev.preventDefault(); ev.dataTransfer.dropEffect = 'move';
+  $('arbol').querySelectorAll('.suelta').forEach(x => x !== d.el && x.classList.remove('suelta')); d.el.classList.add('suelta');
+});
+$('arbol').addEventListener('drop', ev => {
+  if (!arrastrando) return; ev.preventDefault();
+  const d = destinoDe(ev), origen = arrastrando; d.el.classList.remove('suelta');
+  const padre = origen.replace(/[\\/][^\\/]+$/, '');
+  if (d.ruta && d.ruta !== padre) opArchivo({accion: 'mover', ruta: origen, destino: d.ruta});
+});
 let tmArbol = 0;
 /** Llega una marca en vivo: se repinta lo visible y destella. Un archivo que aún no está en el árbol obliga a releerlo. */
 function tocadoEnVivo(rel) {
@@ -1499,8 +1579,9 @@ async function cargarCambios() {
     $('camb-est').textContent = r.cambios.length ? `${r.cambios.length} archivo(s) con cambios` : 'sin cambios';
     for (const c of r.cambios) {
       const cl = c.estado.includes('D') ? 'd' : c.estado.includes('A') || c.estado === '??' ? 'a' : '';
-      ul.append(h('li', {}, h('button', {type: 'button', title: c.ruta, onclick: () => abrirDiff(c.ruta)},
-        h('span', {class: 'e ' + cl, text: c.estado.trim() || '·'}), h('span', {class: 'r', text: c.ruta}))));
+      ul.append(h('li', {}, h('button', {type: 'button', title: c.ruta, onclick: () => EDITOR.abrirDiff({ruta: c.ruta})},
+        h('span', {class: 'e ' + cl, text: c.estado.trim() || '·'}), h('span', {class: 'r', text: c.ruta})),
+        cl === 'd' ? '' : h('button', {type: 'button', class: 'camb-abrir', title: 'Abrir en una pestaña', 'aria-label': `Abrir ${c.ruta}`, onclick: () => abrirEnPestana(c.ruta)}, iconoModulo('arch'))));
     }
   } catch (e) { $('camb-est').textContent = 'no se pudo leer'; }
 }
@@ -1516,6 +1597,11 @@ function pintarCambios(o, caja, vivo) {
     h('button', {class: 'll-bot', type: 'button', title: c.archivos.map(a => `${a.estado} ${a.ruta}`).join('\n'), onclick: () => verDiffPunto(c.n)},
       `${n} archivo${n === 1 ? '' : 's'} · `, h('span', {class: 'mas', text: `+${c.mas}`}), ' ', h('span', {class: 'menos', text: `−${c.menos}`})),
     h('button', {class: 'btn peq pel', type: 'button', text: 'Deshacer', onclick: () => restaurarPunto(c.n, 'deshacer')}));
+  // Los archivos que tocó, uno por uno y clicables (los primeros 8; el resto queda en el título).
+  const vivos = c.archivos.filter(a => a.estado !== 'D');
+  if (vivos.length) caja.append(h('div', {class: 'll-archivos'}, ...vivos.slice(0, 8).map(a => h('span', {class: 'll-arch'}, h('span', {class: 'ruta-link', role: 'link', tabindex: '0', 'data-abrir': a.ruta, title: `${a.ruta}\nClic: abrir en una pestaña`, text: a.ruta.split(/[\\/]/).slice(-2).join('/')}),
+    h('button', {type: 'button', class: 'll-dif', title: 'Comparar antes y después', 'aria-label': `Comparar ${a.ruta} antes y después`, text: '±', onclick: () => EDITOR.abrirDiff({ruta: a.ruta, ck: c.n})}))),
+    vivos.length > 8 ? h('span', {class: 'll-mas', text: `+${vivos.length - 8}`}) : ''));
   const verlo = c.archivos.find(a => a.estado !== 'D' && /\.(html?|png|jpe?g|gif|webp|svg|pdf)$/i.test(a.ruta)); // lo que cambió y se puede mirar
   if (verlo) caja.append(h('button', {class: 'll-bot ll-ver', type: 'button', text: 'Ver en vista previa', title: verlo.ruta, onclick: () => abrirVista(verlo.ruta)}));
   if (vivo && !reducir) fotoCheckpoint(caja);
@@ -1681,7 +1767,7 @@ function parcial(texto) { S.parcial = texto; if (esActiva()) pintarParcial(); }
 
 /* ---------- tarjetas de llamada: «Director → Agente» con latido, texto en vivo y herramientas ---------- */
 const MAX_LINEAS = 400, MAX_TOOLS = 80;
-const duracion = ms => { const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const duracion = ms => { if (ms > 0 && ms < 1000) return '<1 s'; const s = Math.max(0, Math.round(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 const miles = n => n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n);
 const ESTADO_LL = {viva: ['', 'trabajando'], ok: ['✓', 'terminó bien'], fallo: ['✕', 'falló'], cancelada: ['–', 'cancelada']};
 /** Cuando el director delega, la tarjeta sale del orbe del agente y vuela hasta su sitio en el chat (FLIP de 300 ms).
@@ -1736,7 +1822,11 @@ function pintarTarjeta(o, el, vivo = false) {
   const chips = el.querySelector('.ll-chips');
   for (let i = chips.childElementCount; i < o.tools.length; i++) {
     const t = o.tools[i];
-    chips.append(h('span', {class: 'll-tool' + (vivo && !reducir ? ' entra' : ''), title: `${t.nombre} ${t.detalle}`, text: `${t.nombre} ${recortar(t.detalle.split(/[\\/]/).slice(-2).join('/'), 36)}`}));
+    { // si la herramienta tocó un archivo (Edit, Write, Read…), el chip lo abre
+          const chip = h('span', {class: 'll-tool' + (vivo && !reducir ? ' entra' : ''), title: `${t.nombre} ${t.detalle}`, text: `${t.nombre} ${recortar(t.detalle.split(/[\\/]/).slice(-2).join('/'), 36)}`});
+          if (new RegExp(`^${RE_RUTA.source}$`).test(t.detalle.trim())) { chip.classList.add('ruta-link'); chip.dataset.abrir = t.detalle.trim().replace(/:\d+$/, ''); chip.title += '\nClic: abrir en una pestaña'; }
+          chips.append(chip);
+        }
   }
   const caja = el.querySelector('.ll-vivo');
   const firma = e === 'viva' ? 'v' + o.n : e;
@@ -1974,7 +2064,7 @@ async function cargarInforme() {
   if (moduloVisible('sis')) renderSistema();
 }
 function cajaGasto() {
-  const d = GASTO.datos, caja = h('div', {class: 'sis-caja sis-proc sis-gasto'}, cabCaja('GASTO', d ? `hoy ${usd(d.hoy.total.usd)} · 7 días ${usd(d.semana.total.usd)}` : ''));
+  const d = GASTO.datos, caja = h('div', {class: 'sis-caja sis-proc sis-gasto'}, cabCaja('Gasto', d ? `hoy ${usd(d.hoy.total.usd)} · 7 días ${usd(d.semana.total.usd)}` : ''));
   if (!d) { caja.append(h('p', {class: 'vacio cargando', text: 'Cargando…'})); cargarInforme(); return caja; }
   const tabla = (titulo, clave, nombreDe) => {
     const filas = Object.entries(d.total[clave]).sort((a, b) => b[1].usd - a[1].usd || b[1].tokens - a[1].tokens);
@@ -2030,9 +2120,17 @@ function insertar(texto) {
 }
 window.__soltar = d => {
   const zona = $('soltar');
-  if (d.fase !== 'suelta') { zona.hidden = d.fase !== 'entra'; if (!zona.hidden) mostrarModulo('chat'); return; }
+  if (d.fase !== 'suelta') { zona.hidden = d.fase !== 'entra'; if (!zona.hidden && !moduloVisible('arch')) mostrarModulo('chat'); return; } // con Archivos a la vista no se lo tapa: puede ser el destino
   zona.hidden = true;
   if (!activa || !d.rutas.length) return;
+  // B7: soltado sobre el panel de archivos → se copia a esa carpeta (o a la raíz), no va al chat.
+  const pos = window.__soltarEn; window.__soltarEn = null;
+  const sobre = pos && document.elementFromPoint(pos[0] / devicePixelRatio, pos[1] / devicePixelRatio);
+  if (sobre?.closest?.('#arbol')) {
+    const destino = sobre.closest('li[data-dir="1"]')?.dataset.ruta ?? activa.carpeta;
+    for (const x of d.rutas) opArchivo({accion: 'copiar', ruta: x.ruta, destino}, `«${x.nombre}» copiado`);
+    return;
+  }
   mostrarModulo('chat'); verBorrador(false);
   const pegar = [];
   for (const x of d.rutas) {
@@ -2241,7 +2339,6 @@ function seguirEnlace(texto, desde) {
   if (M.ok && M.sector === 'archivos') CONST.enfocarRuta(destino);
   abrirNota(destino, destino.split('\\').pop());
 }
-const abrirDiff = (ruta) => mostrarDoc('diff', ruta, ruta, fetch(url('/diff?ruta=' + encodeURIComponent(ruta))).then(leerTexto));
 function cerrarInspector() {
   S.sel = null; S.filtro = null; S.doc = null;
   ocultarInsp();
@@ -2287,6 +2384,7 @@ function pintarBit() {
   const paso = [5, 10, 30, 60, 120, 300, 600, 1800, 3600].map(x => x * 1000).find(x => span / x <= 10) ?? 7200000;
   for (let t = 0; t <= span; t += paso) {
     s('line', {x1: X(t0 + t), x2: X(t0 + t), y1: top, y2: H, class: 'rej'}, bit);
+    if (t && X(t0 + t) > W - PR - 34) continue; // la marca no cabe entera: mejor sin rótulo que cortada («+2»)
     const l = s('text', {x: X(t0 + t) + 3, y: top - 6, class: 'rej-n'}, bit);
     l.textContent = '+' + (t >= 60000 ? t / 60000 + 'm' : t / 1000 + 's');
   }
@@ -2550,6 +2648,9 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
         actualizarTab(o); break;
       case 'chat_delta': parcial(e.texto); if (vivo && esActiva() && M.ok) VIS?.texto(cfg.director, e.texto); break;
       case 'cola': S.cola = e.cola; if (esActiva()) pintarCola(); break;
+      case 'entrega_nueva': // B4: llega un informe; el bus lo manda a todas las pestañas, se avisa una vez
+        if (vivo && esActiva()) avisoEntrega(e);
+        break;
       case 'chat':
         if (e.de === 'director') parcial('');
         chat(e, vivo);
@@ -3335,12 +3436,15 @@ addEventListener('focus', async () => {
   try { const w = (await (await fetch('/api/windows-reduce')).json()).reduce; if (w !== winReduce) { winReduce = w; fijarMovimiento(); } } catch { /* sin dato: se queda como está */ }
 });
 function aplicarPrefs(p, atajos) { // eslint: M ya existe cuando se llama (arranque)
-  PREFS = p; if (atajos) ATAJOS = {...ATAJOS, ...atajos}; // los que el servidor aún no conoce (p. ej. recorrido) quedan con su valor por defecto
+  PREFS = p; if (atajos) ATAJOS = atajos; // si falta uno, está sin asignar (su combinación la usa otro)
+  for (const [id, t] of [['ide-buscar', `Buscar en el proyecto (${ATAJOS.buscar ?? 'sin atajo'}) · Abrir archivo: ${ATAJOS.rapido ?? 'sin atajo'}`], ['ide-term', `Abrir una terminal (${ATAJOS.terminal ?? 'sin atajo'})`]]) { $(id).title = t; $(id).setAttribute('aria-label', t); }
   const a = p.apariencia;
   fijarMovimiento();
   M.vel = a.velocidad_orbitas; M.autoRot = a.auto_rotacion;
   M.aplicarConstelacion?.();
   document.body.classList.toggle('sin-etiquetas', !a.mostrar_etiquetas);
+  document.body.classList.toggle('ver-gasto', !!a.mostrar_gasto);
+  document.documentElement.dataset.temaEditor = a.tema_editor || 'grafito'; // editor.js lo observa
   document.documentElement.style.setProperty('--ui-zoom', String(a.tamano_fuente / 100));
 }
 /** Modo automático: con la constelación a la vista y menos de 40 fps (20 con tope de 30) durante 5 s, baja un nivel. */
@@ -3360,10 +3464,15 @@ function medidasConstelacion() {
   const m = M.ok ? constelacionDe(M.sector)?.medidas() : null;
   return m && {fps: Math.round(M.fps ?? 0), ...m};
 }
-function avisoFlotante(texto, malo = false) {
+function avisoFlotante(texto, malo = false, accion = null, ms = 7000) {
   const t = $('toast'); t.textContent = texto; t.dataset.e = malo ? 'no' : 'ok'; t.hidden = false; t.classList.remove('sale');
+  if (accion) t.append(' ', h('button', {class: 'toast-acc', type: 'button', text: accion.texto, onclick: () => { t.hidden = true; accion.fn(); }}));
   clearTimeout(t.tm); clearTimeout(t.tm2);
-  t.tm = setTimeout(() => { t.classList.add('sale'); t.tm2 = setTimeout(() => { t.hidden = true; }, reducir ? 0 : 200); }, 7000);
+  t.tm = setTimeout(() => { t.classList.add('sale'); t.tm2 = setTimeout(() => { t.hidden = true; }, reducir ? 0 : 200); }, ms);
+}
+function avisoEntrega(e) {
+  avisoFlotante(`«${e.nombre}» trajo un informe${e.pendiente ? ' que espera tu aprobación' : ''}.`, false, {texto: 'Abrir', fn: () => AG.disco(e.id)}, 20000);
+  AG.cargar();
 }
 $('btn-config').addEventListener('click', () => abrirConfiguracion());
 $('chat-3d').addEventListener('click', verConversacionEn3D);
@@ -3443,86 +3552,61 @@ function rsvpDemo(el, leer) {
   return {refrescar() { clearTimeout(timer); paso(); }};
 }
 
-/* ---------- monitor del sistema ---------- */
-const SIS = {es: null, detalle: false, hist: [], ult: null, alertaPrev: '', procFiltro: ''};
-const colorCarga = p => p >= 85 ? '#D9534F' : p >= 60 ? '#E59A38' : '#4CC9B0';
-function sistemaConectar(detalle) {
-  SIS.es?.close(); SIS.detalle = detalle;
-  const es = new EventSource('/api/sistema/eventos?detalle=' + (detalle ? 1 : 0)); SIS.es = es;
-  es.onmessage = m => {
-    let d; try { d = JSON.parse(m.data); } catch (e) { return; }
-    if (d.t === 'sistema_hist') { SIS.hist = d.muestras; return; }
-    if (d.t === 'saldos') { recibirSaldos(d); return; }
-    if (d.t !== 'sistema') return;
-    SIS.ult = d; SIS.hist.push({ts: d.ts, cpu: d.cpu_total, ram: d.ram.pct, rx: d.red.rx_s, tx: d.red.tx_s}); if (SIS.hist.length > 120) SIS.hist.shift();
-    const al = Object.entries(d.alertas ?? {}).filter(([, v]) => v).map(([k]) => k).join(',');
-    M.alerta = !!al; $('mini-sis').classList.toggle('alerta', !!al);
-    pintarMini();
-    if (moduloVisible('sis')) renderSistema(al !== SIS.alertaPrev && !!al);
-    SIS.alertaPrev = al;
-  };
-}
-function sistemaDetalle(v) { if (v !== SIS.detalle || !SIS.es) sistemaConectar(v); }
-function spark(canvas, serie, max = 100, colorFn = null) {
-  const g = canvas.getContext('2d'), w = canvas.width, hh = canvas.height; g.clearRect(0, 0, w, hh);
-  const n = serie.length, paso = w / 120;
-  serie.forEach((v, i) => {
-    const alto = Math.max(1, Math.round(Math.min(1, v / max) * hh)); g.fillStyle = colorFn ? colorFn(v) : '#4CC9B0';
-    g.fillRect(Math.round((120 - n + i) * paso), hh - alto, Math.max(1, Math.floor(paso) - 1), alto);
-  });
-}
-function pintarMini() {
-  const u = SIS.ult; if (!u) return;
-  $('mini-txt').textContent = `CPU ${u.cpu_total.toFixed(0)}% · RAM ${u.ram.pct.toFixed(0)}%`;
-  spark($('mini-cv'), SIS.hist.slice(-40).map(x => x.cpu), 100, colorCarga);
-}
-$('mini-sis').addEventListener('click', () => mostrarModulo('sis'));
-const cabCaja = (t, extra = '') => h('div', {class: 'sis-cab'}, h('span', {text: `┌─ ${t} `}), h('span', {class: 'fil', text: '─'.repeat(160)}), h('span', {text: ` ${extra} ─┐`}));
-const filaMedidor = (etq, o) => {
-  const f = h('div', {class: 'sis-med'}, h('span', {class: 'etq', text: etq}), h('span', {class: 'txt', text: o.txt}));
-  f.style.setProperty('--c', colorCarga(o.pct)); return f;
-};
-function renderSistema(parpadeo = false) {
-  const raiz = $('sis-cont'); const u = SIS.ult;
-  if (!u) { raiz.replaceChildren(h('p', {class: 'sr', text: 'Esperando la primera muestra…'}), esqueleto('esq-medidores', 6)); return; }
-  const cajaCpu = h('div', {class: 'sis-caja'}, cabCaja('CPU', `${u.cpu_nucleos.length} núcleos ─ ${u.cpu_total.toFixed(0)}%`));
-  const nucleos = h('div', {class: 'sis-nucleos'});
-  u.cpu_nucleos.forEach((p, i) => nucleos.append(h('span', {class: 'nuc', title: `núcleo ${i}: ${p.toFixed(0)}%`, style: `color:${colorCarga(p)}`, text: u.cpu_barras[i] ?? '▁'})));
-  const cvCpu = h('canvas', {class: 'sis-cv', width: '360', height: '44', 'aria-label': 'Historial de CPU'});
-  cajaCpu.append(nucleos, cvCpu);
-  const cajaMem = h('div', {class: 'sis-caja'}, cabCaja('MEMORIA', `${u.ram.pct.toFixed(0)}%`), filaMedidor('RAM ', u.ram), filaMedidor('SWAP', u.swap));
-  const cvRed = h('canvas', {class: 'sis-cv', width: '360', height: '30', 'aria-label': 'Historial de red'});
-  const cajaRed = h('div', {class: 'sis-caja'}, cabCaja('RED'), h('div', {class: 'sis-red'}, h('span', {text: `↓ ${u.red.rx_txt}`}), h('span', {text: `↑ ${u.red.tx_txt}`}),
-    h('span', {class: 'mute', text: `activo ${Math.floor(u.uptime_s / 3600)} h ${Math.floor(u.uptime_s % 3600 / 60)} min`})), cvRed);
-  cargarInforme();
-  const cajas = [cajaCpu, cajaMem, cajaRed, cajaCuotas(), cajaGasto()];
-  if (u.detalle && u.discos) {
-    const cd = h('div', {class: 'sis-caja'}, cabCaja('DISCOS'));
-    for (const d of u.discos) cd.append(filaMedidor(d.montaje.replace(/\\$/, '').padEnd(3), {txt: `${d.txt.split('] ')[0]}] ${d.pct.toFixed(0)}% · ${d.libre_txt} libres`, pct: d.pct}));
-    cajas.push(cd);
+/* ---------- pestañas de documento: editor de código y páginas web (editor.js) ---------- */
+const EDITOR = crearEditor({h, sesionActiva: () => activa, avisoFlotante, iconoModulo, comboDe, atajos: () => ATAJOS,
+  abrirProyecto: async carpeta => { // si ya hay una pestaña que la contiene, esa; si no, una nueva
+    const de = [...sesiones.values()].find(o => (carpeta + '\\').toLowerCase().startsWith(o.carpeta.replace(/\\+$/, '').toLowerCase() + '\\'));
+    if (de) activar(de.id); else await crearSesion(carpeta);
+  }});
+for (const [id, ic, f] of [['ide-buscar', 'insp', EDITOR.buscarProyecto], ['ide-term', 'term', EDITOR.abrirTerminal]]) { $(id).append(iconoModulo(ic)); $(id).addEventListener('click', f); }
+// Clic en el árbol o en el chat: el texto va al editor; imágenes, video y audio a su pestaña; PDF y binarios a la vista previa (el visor de PDF no funciona aislado).
+// Vista previa → pestaña a pantalla completa: el archivo que muestra, o la app del dev server.
+$('pv-pestana').addEventListener('click', () => { const v = vistaArch(); if (v) EDITOR.abrirWeb(v.ruta); else if (pvFrame().src) EDITOR.abrirWeb(pvFrame().src); });
+const abrirEnPestana = (ruta, linea = 0) => /\.(png|jpe?g|gif|webp|bmp|ico|mp4|webm|mov|mp3|wav|ogg|m4a)$/i.test(ruta) ? EDITOR.abrirWeb(ruta)
+  : /\.(pdf|zip|7z|exe|dll|woff2?|ttf)$/i.test(ruta) ? abrirVista(ruta) : EDITOR.abrirArchivo(ruta, linea);
+/* Rutas de archivo clicables en el chat, el historial y los informes: «src/caja.js», «C:\…\app.py:42» o `lince.toml`.
+   En texto suelto se exige una carpeta en la ruta (así «node.js» o «Next.js» de una frase no se vuelven enlaces); dentro de `código` basta el nombre. */
+const RE_RUTA = /(?:[A-Za-z]:[\\/])?(?:[\w.@-]+[\\/])*[\w@-][\w.@-]*\.(?:py|pyw|ipynb|js|mjs|cjs|ts|tsx|jsx|vue|svelte|html?|css|scss|less|json|jsonc|md|mdx|txt|log|rs|toml|ya?ml|sh|ps1|psm1|bat|cmd|sql|xml|svg|csv|ini|cfg|conf|go|java|kt|c|cc|cpp|h|hpp|cs|php|rb|lua|dart|swift|env|png|jpe?g|gif|webp|pdf)(?::(\d+))?(?![\w\\/])/g;
+const SEL_ENLAZAR = '#msgs, .velo, #hist-previa, #insp, .insp';
+function enlazarRutas(raiz) {
+  for (const c of raiz.querySelectorAll('code:not(pre code):not(.ruta-link)')) {
+    const m = c.textContent.trim().match(new RegExp(`^${RE_RUTA.source}$`));
+    if (m && !c.closest('a,button')) { c.classList.add('ruta-link'); c.dataset.abrir = m[0].replace(/:\d+$/, ''); if (m[1]) c.dataset.linea = m[1]; c.title = 'Abrir en una pestaña'; }
   }
-  if (u.detalle && u.procesos_top) {
-    const tabla = (lista, conAgente) => {
-      const t = h('table', {class: 'sis-tabla'}, h('thead', {}, h('tr', {}, ...(conAgente ? ['AGENTE', 'PROCESO', 'PID', 'CPU', 'RAM'] : ['PROCESO', 'PID', 'CPU', 'RAM']).map(x => h('th', {text: x})))));
-      const cuerpo = h('tbody');
-      for (const p of lista) {
-        const tr = h('tr', {class: p.agente ? 'clic' : ''}, ...(conAgente ? [h('td', {text: p.agente ? (cfg.porId.get(p.agente)?.nombre ?? p.agente) : '—'})] : []),
-          h('td', {text: p.nombre}), h('td', {class: 'num', text: String(p.pid)}), h('td', {class: 'num', style: `color:${colorCarga(p.cpu)}`, text: p.cpu.toFixed(1) + '%'}), h('td', {class: 'num', text: p.ram_txt}));
-        if (p.agente) tr.addEventListener('click', () => { if (agenteDe(p.agente)) abrirInspector(p.agente); });
-        cuerpo.append(tr);
-      }
-      if (!lista.length) cuerpo.append(h('tr', {}, h('td', {colspan: '5', class: 'mute', text: 'ninguno ahora'})));
-      t.append(cuerpo); return t;
-    };
-    cajas.push(h('div', {class: 'sis-caja sis-proc'}, cabCaja('PROCESOS', 'top 8 por CPU'), tabla(u.procesos_top, false)));
-    cajas.push(h('div', {class: 'sis-caja sis-proc'}, cabCaja('AGENTES DE LINCE', `${u.procesos_lince.length} procesos`), tabla(u.procesos_lince, true)));
+  const andar = document.createTreeWalker(raiz, NodeFilter.SHOW_TEXT, {acceptNode: n =>
+    /[\\/]/.test(n.data) && !n.parentElement.closest('a,button,pre,code,textarea,input,script,style,.ruta-link') ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT});
+  const nodos = []; while (andar.nextNode()) nodos.push(andar.currentNode);
+  for (const n of nodos) {
+    const piezas = []; let i = 0;
+    for (const m of n.data.matchAll(RE_RUTA)) {
+      const antes = n.data[m.index - 1] ?? '';
+      if (!/[\\/]/.test(m[0]) || /[\w\\/:.]/.test(antes)) continue; // sin carpeta, o parte de una URL u otra palabra
+      if (m.index > i) piezas.push(n.data.slice(i, m.index));
+      const a = h('span', {class: 'ruta-link', role: 'link', tabindex: '0', title: 'Abrir en una pestaña', 'data-abrir': m[0].replace(/:\d+$/, ''), text: m[0]});
+      if (m[1]) a.dataset.linea = m[1];
+      piezas.push(a); i = m.index + m[0].length;
+    }
+    if (piezas.length) { if (i < n.data.length) piezas.push(n.data.slice(i)); n.replaceWith(...piezas); }
   }
-  if (!u.detalle) cajas.push(h('p', {class: 'vacio cargando', text: 'Cargando procesos y discos…'}));
-  raiz.replaceChildren(...cajas);
-  spark(cvCpu, SIS.hist.map(x => x.cpu), 100, colorCarga);
-  spark(cvRed, SIS.hist.map(x => x.rx + x.tx), Math.max(1024, ...SIS.hist.map(x => x.rx + x.tx)), () => '#4CC9B0');
-  if (parpadeo && !reducir) { raiz.classList.remove('parp'); void raiz.offsetWidth; raiz.classList.add('parp'); }
 }
+const porEnlazar = new Set(); let enlazarPend = false;
+new MutationObserver(lista => {
+  for (const m of lista) for (const n of m.addedNodes) {
+    const el = n.nodeType === 1 ? n : n.parentElement;
+    const raiz = el?.closest?.(SEL_ENLAZAR) ? el : el?.querySelector?.(SEL_ENLAZAR);
+    if (raiz) porEnlazar.add(raiz);
+  }
+  if (porEnlazar.size && !enlazarPend) { enlazarPend = true; requestAnimationFrame(() => { enlazarPend = false; for (const r of porEnlazar) if (r.isConnected) enlazarRutas(r); porEnlazar.clear(); }); }
+}).observe(document.body, {childList: true, subtree: true});
+const abrirEnlace = el => abrirEnPestana(el.dataset.abrir, Number(el.dataset.linea) || 0);
+document.addEventListener('click', ev => { const el = ev.target.closest('.ruta-link'); if (el) { ev.preventDefault(); ev.stopPropagation(); abrirEnlace(el); } }, true);
+document.addEventListener('keydown', ev => { const el = ev.target.closest?.('.ruta-link'); if (el && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); abrirEnlace(el); } });
+/* ---------- cuotas de IA (cuotas.js) y monitor del sistema (monitor.js) ---------- */
+const cabCaja = (t, extra = '') => h('div', {class: 'sis-cab'}, h('span', {text: `┌─ ${t.toUpperCase()} `}), h('span', {class: 'fil', text: '─'.repeat(160)}), h('span', {text: ` ${extra} ─┐`}));
+const {CTA, cargarCuentas, recibirSaldos, cajaCuotas, actualizarCuotas, eclipseDe, colorCta, atenuado} =
+  crearCuotas({$, h, s, M, cfg, sesiones, S: () => S, avisoFlotante, abrirConfiguracion, colorOk, cabCaja});
+const {sistemaConectar, sistemaDetalle, renderSistema} = crearMonitor({$, h, esqueleto, M, cfg, moduloVisible, mostrarModulo,
+  abrirInspector, agenteDe, recibirSaldos, cargarInforme, cajaCuotas, cajaGasto, cabCaja, reducir: () => reducir});
 /* ---------- apagar y encender agentes ---------- */
 async function alternarPuesto(id, activo, forzar = false) {
   const a = cfg.porId.get(id); if (!a) return;
@@ -3550,7 +3634,7 @@ function menuOrbe(id, x, y) {
   m.style.left = Math.min(x, innerWidth - 200) + 'px'; m.style.top = Math.min(y, innerHeight - 130) + 'px';
   m.querySelector('button')?.focus();
 }
-function cerrarMenuOrbe() { const m = $('menu-orbe'); if (m) m.hidden = true; }
+function cerrarMenuOrbe() { const m = $('menu-orbe'); if (m) m.hidden = true; document.querySelector('#arbol li.menu-sobre')?.classList.remove('menu-sobre'); }
 document.addEventListener('click', e => { if (!e.target.closest('#menu-orbe')) cerrarMenuOrbe(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu-orbe').hidden) cerrarMenuOrbe(); });
 /* ---------- selector rápido de Director (global y por pestaña) ---------- */
@@ -3638,248 +3722,6 @@ $('chip-dir').addEventListener('click', e => { e.stopPropagation(); const a = $(
 document.addEventListener('click', e => { if (!e.target.closest('#dir-wrap')) cerrarMenuDir(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('menu-dir').hidden) { cerrarMenuDir(); $('chip-dir').focus(); } });
 
-/* ---------- cuentas de Claude: chip de la barra superior y menú rápido ---------- */
-const CTA = {datos: null};
-const colorMedidor = f => f >= .85 ? 'var(--berm)' : f >= .6 ? 'var(--ambar)' : 'var(--cian)';
-const ESTADO_CTA = {lista: 'lista', agotada: 'agotada', sin_sesion: 'sin sesión', error: 'error'};
-/** La cuenta que tocaría ahora: la primera activa y lista (la lista ya viene en orden de prioridad). */
-const cuentaActiva = () => CTA.datos?.cuentas.find(c => c.activa && c.estado === 'lista') ?? CTA.datos?.cuentas.find(c => c.activa);
-const fraccionCta = c => c.estado === 'agotada' ? 1 : c.ventana && c.ventana.reinicia * 1000 > Date.now() ? c.ventana.utilizacion : null;
-async function cargarCuentas() {
-  try { CTA.datos = await (await fetch('/api/cuentas')).json(); } catch { return; }
-  pintarChip(); if (!$('menu-cta').hidden) pintarMenuCta();
-  actualizarCuotas(); avisarCorte();
-}
-/** Aviso predictivo: una vez por ventana, cuando al ritmo reciente quedan pocos turnos. */
-function avisarCorte() {
-  const c = cuentaActiva(), n = c?.ventana?.turnos_restantes;
-  if (n == null || n > 5 || fraccionCta(c) === null || CTA.avisada === `${c.id}:${c.ventana.reinicia}`) return;
-  CTA.avisada = `${c.id}:${c.ventana.reinicia}`;
-  avisoFlotante(`Al ritmo actual quedan ~${n} turnos en la cuenta ${c.nombre}. Delega a un modelo gratis (o enciende «Borrador gratis») antes del corte.`, true);
-}
-function pintarChip() {
-  const c = cuentaActiva(), b = $('chip-cta'), varias = (CTA.datos?.cuentas.length ?? 0) > 1;
-  b.hidden = !c || !varias; if (!c) return;
-  $('cta-i').textContent = (c.nombre.trim()[0] ?? '?').toUpperCase(); $('cta-i').style.background = c.color;
-  const f = fraccionCta(c); $('cta-med').style.width = Math.round((f ?? 0) * 100) + '%'; $('cta-med').style.background = colorMedidor(f ?? 0);
-  const detalle = c.estado === 'agotada' ? `agotada${c.agotada_hora ? ` · vuelve a las ${c.agotada_hora}` : ''}` : f !== null ? `ventana de 5 h al ${Math.round(f * 100)} %` : ESTADO_CTA[c.estado];
-  b.title = `Cuenta: ${c.nombre} · ${detalle}${c.ventana?.turnos_restantes != null && f !== null ? ` · ~${c.ventana.turnos_restantes} turnos al ritmo actual` : ''}`; b.setAttribute('aria-label', `Cuenta de Claude: ${c.nombre}, ${detalle}`);
-  b.classList.toggle('agotada', c.estado === 'agotada');
-}
-function pintarMenuCta() {
-  const m = $('menu-cta'); m.replaceChildren();
-  for (const c of CTA.datos?.cuentas ?? []) {
-    const f = fraccionCta(c);
-    // h() pone atributos tal cual: `disabled` solo se incluye cuando corresponde
-    m.append(h('button', {type: 'button', role: 'menuitem', class: 'cta-op', ...(c.prioridad === 1 ? {disabled: ''} : {}), title: c.prioridad === 1 ? 'Ya es la primera' : 'Usar esta cuenta primero',
-      onclick: async () => { await fetch(`/api/cuentas/${c.id}/preferir`, {method: 'POST'}); cerrarMenuCta(); } },
-      h('span', {class: 'cta-i', style: `background:${c.color}`, text: (c.nombre.trim()[0] ?? '?').toUpperCase()}),
-      h('span', {class: 'cta-nom2'}, h('b', {text: c.nombre}), h('small', {text: c.activa ? `${ESTADO_CTA[c.estado]}${c.estado === 'agotada' && c.agotada_hora ? ` · ${c.agotada_hora}` : ''}` : 'desactivada'})),
-      h('span', {class: 'cta-med'}, h('i', {style: `width:${Math.round((f ?? 0) * 100)}%;background:${colorMedidor(f ?? 0)}`}))));
-  }
-  m.append(h('hr'), h('button', {type: 'button', role: 'menuitem', text: 'Configurar cuentas…', onclick: () => { cerrarMenuCta(); abrirConfiguracion('cuentas'); }}));
-}
-function cerrarMenuCta() { $('menu-cta').hidden = true; $('chip-cta').setAttribute('aria-expanded', 'false'); }
-$('chip-cta').addEventListener('click', e => { e.stopPropagation(); const a = $('menu-cta').hidden; if (a) pintarMenuCta(); $('menu-cta').hidden = !a; $('chip-cta').setAttribute('aria-expanded', String(a)); });
-document.addEventListener('click', e => { if (!e.target.closest('#cta-wrap')) cerrarMenuCta(); });
-setInterval(cargarCuentas, 60000); // el medidor y la hora de reinicio se actualizan aunque no haya eventos
-
-/* ---------- saldos de todas las IAs: anillos de la barra, tarjeta, panel y sección de Sistema ---------- */
-const SAL = {lista: [], sinCuota: {}, iconos: new Map(), firma: ''};
-const PROV = {claude: ['Claude', '#E59A38'], gemini: ['Gemini', '#B79CF2'], deepseek: ['DeepSeek', '#5B8CFF']};
-const COLOR_NIVEL = {cian: 'var(--cian)', ambar: 'var(--ambar)', berm: 'var(--berm)'};
-const atenuado = id => SAL.sinCuota[id] ? .2 : 1;
-const claveSaldo = c => `${c.proveedor}:${c.cuenta_id}`;
-/** La más restrictiva primero: va en el anillo exterior; la siguiente, en el interior. */
-const porPresion = c => [...c.ventanas].sort((a, b) => b.usado - a.usado);
-/** Claude y Gemini llenan el anillo con lo usado; DeepSeek, con lo que queda sobre la referencia. */
-const fraccionAnillo = (c, v) => c.proveedor === 'deepseek' ? 1 - v.usado : v.usado;
-const dineroTxt = d => `${d.monto.toFixed(2)} ${d.moneda}`;
-const horaCorta = epoch => {
-  const d = new Date(epoch * 1000), hoy = new Date().toDateString() === d.toDateString();
-  return (hoy ? '' : d.toLocaleDateString('es-CL', {day: 'numeric', month: 'short'}) + ' ') + d.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit', hour12: false});
-};
-const cuandoReinicia = v => v.reinicia ? horaCorta(v.reinicia) : v.reinicia_texto;
-function hace(epoch) {
-  if (!epoch) return 'sin datos todavía';
-  const m = Math.floor((Date.now() / 1000 - epoch) / 60);
-  return m < 1 ? 'actualizado ahora' : `actualizado hace ${m} min`;
-}
-function lineasSaldo(c) {
-  const l = c.ventanas.map(v => v.id === 'saldo' ? `${v.etiqueta}: queda ${Math.round((1 - v.usado) * 100)} %`
-    : `${v.etiqueta}: ${Math.round(v.usado * 100)} %${cuandoReinicia(v) ? ` · se reinicia ${cuandoReinicia(v)}` : ''}`);
-  if (c.saldo_monetario) l.unshift(`Saldo: ${dineroTxt(c.saldo_monetario)}${c.disponible ? '' : ' (no disponible)'}`);
-  if (c.estado !== 'ok' && c.motivo) l.push(c.motivo);
-  if (c.actualizado || !c.motivo) l.push(hace(c.actualizado));
-  return l;
-}
-function crearAnillo(tam) {
-  const svg = s('svg', {viewBox: '0 0 36 36', width: tam, height: tam, class: 'anillo', 'aria-hidden': 'true'});
-  for (const [cual, r] of [['ext', 16], ['int', 12.4]]) {
-    s('circle', {cx: 18, cy: 18, r, class: `pista ${cual}`}, svg);
-    s('circle', {cx: 18, cy: 18, r, class: `arco ${cual}`, pathLength: 100, transform: 'rotate(-90 18 18)'}, svg);
-  }
-  s('circle', {cx: 18, cy: 18, r: 9, class: 'centro'}, svg);
-  s('text', {x: 18, y: 18, class: 'ini'}, svg);
-  return svg;
-}
-/** Cambia el anillo en el sitio (así la transición CSS anima el llenado). */
-/** [aro exterior, aro interior]: la semana siempre afuera y la ventana corta (5 h) adentro; sin semana, la más usada afuera. */
-const esSemanal = v => /^semana/i.test(v.id) || /^semana/i.test(v.etiqueta ?? '');
-function arosDe(c) {
-  const v = porPresion(c), sem = v.filter(esSemanal), corta = v.filter(w => !esSemanal(w));
-  return sem.length ? [sem[0], corta[0]] : [corta[0], corta[1]];
-}
-function pintarAnillo(svg, c) {
-  const v = arosDe(c);
-  ['ext', 'int'].forEach((cual, i) => {
-    const arco = svg.querySelector(`.arco.${cual}`), w = v[i];
-    svg.querySelector(`.pista.${cual}`).style.display = i && !w ? 'none' : '';
-    arco.style.display = w ? '' : 'none';
-    if (!w) return;
-    // un mínimo visible: un saldo en cero no puede quedar sin color
-    arco.style.strokeDashoffset = String(100 - Math.max(3, Math.round(fraccionAnillo(c, w) * 100)));
-    arco.style.stroke = c.estado === 'ok' ? COLOR_NIVEL[w.nivel] : 'var(--mute)';
-  });
-  svg.classList.toggle('gris', c.estado !== 'ok');
-  svg.querySelector('.centro').style.fill = PROV[c.proveedor][1];
-  svg.querySelector('.ini').textContent = (c.grupo ? PROV[c.proveedor][0] : c.nombre.trim())[0]?.toUpperCase() ?? '?';
-}
-/** Si no caben todas: un ícono por proveedor con su peor cuenta. */
-function iconosAMostrar() {
-  if (SAL.lista.length <= (innerWidth < 1200 ? 3 : 6)) return SAL.lista.map(c => ({clave: claveSaldo(c), cuenta: c, cuentas: [c]}));
-  const peor = c => porPresion(c)[0]?.usado ?? -1;
-  return Object.keys(PROV).flatMap(p => {
-    const cuentas = SAL.lista.filter(c => c.proveedor === p);
-    if (!cuentas.length) return [];
-    const c = [...cuentas].sort((a, b) => peor(b) - peor(a))[0];
-    return [{clave: p, cuenta: cuentas.length > 1 ? {...c, grupo: true} : c, cuentas}];
-  });
-}
-const textoSaldo = c => `${PROV[c.proveedor][0]} · ${c.nombre}. ${lineasSaldo(c).join('. ')}`;
-/** Qué mide el anillo: se repite en el rótulo de cada ícono y en la leyenda del tooltip. */
-const LEYENDA_ANILLO = 'Anillo: aro exterior = la semana, interior = la sesión de 5 h; más cálido = menos cuota. La letra es la inicial de la cuenta; en DeepSeek el aro marca lo que queda.';
-/** Proveedor completo, cuenta, cuota o saldo y significado del anillo, en una sola frase. */
-function rotuloIcono(it) {
-  if (it.cuentas.length === 1) return `${textoSaldo(it.cuenta)} ${LEYENDA_ANILLO}`;
-  const prov = PROV[it.cuentas[0].proveedor][0];
-  return `${prov}: ${it.cuentas.length} cuentas. ${it.cuentas.map(textoSaldo).join('. ')}. El anillo muestra la más usada, ${it.cuenta.nombre}. ${LEYENDA_ANILLO}`;
-}
-function pintarSaldos() {
-  const items = iconosAMostrar(), firma = items.map(i => i.clave).join('|'), cont = $('saldos');
-  if (firma !== SAL.firma) {
-    SAL.firma = firma; SAL.iconos.clear(); cont.replaceChildren(); $('sal-tip').hidden = true;
-    for (const it of items) {
-      const b = h('button', {type: 'button', class: 'sal-ico', 'aria-haspopup': 'dialog', onclick: e => { e.stopPropagation(); alternarPanelSaldos(); }}, crearAnillo(28), h('i', {class: 'sal-uso'}));
-      for (const ev of ['mouseenter', 'focus']) b.addEventListener(ev, () => mostrarTarjetaSaldo(b));
-      for (const ev of ['mouseleave', 'blur']) b.addEventListener(ev, () => { $('sal-tip').hidden = true; });
-      SAL.iconos.set(it.clave, b); cont.append(b);
-    }
-  }
-  for (const it of items) {
-    const b = SAL.iconos.get(it.clave);
-    b.cuentas = it.cuentas;
-    pintarAnillo(b.querySelector('svg'), it.cuenta);
-    const rotulo = rotuloIcono(it);
-    b.setAttribute('aria-label', rotulo);
-    b.title = rotulo;
-  }
-  marcarUso();
-}
-function mostrarTarjetaSaldo(b) {
-  if (!$('sal-pop').hidden) return;
-  const tip = $('sal-tip'), r = b.getBoundingClientRect();
-  tip.replaceChildren(...b.cuentas.map(c => h('div', {}, h('b', {text: `${PROV[c.proveedor][0]} · ${c.nombre}`}), ...lineasSaldo(c).map(t => h('span', {text: t})))), h('p', {class: 'sal-leyenda', text: LEYENDA_ANILLO}));
-  tip.hidden = false;
-  tip.style.top = `${r.bottom + 6}px`;
-  tip.style.left = `${Math.max(8, Math.min(r.left, innerWidth - tip.offsetWidth - 8))}px`;
-}
-/** El punto que late: la cuenta que algún agente está usando ahora, en cualquier pestaña. */
-function marcarUso() {
-  const usadas = new Set();
-  for (const o of sesiones.values()) {
-    for (const [id, e] of o.S.est) {
-      const p = cfg.porId.get(id)?.proveedor;
-      if (!p || (e !== 'pensando' && e !== 'trabajando')) continue;
-      const del = SAL.lista.filter(c => c.proveedor === p);
-      const c = (p === 'claude' && del.find(x => x.nombre === o.S.cuentaDe.get(id))) || del[0];
-      if (c) usadas.add(claveSaldo(c));
-    }
-  }
-  for (const b of SAL.iconos.values()) b.classList.toggle('en-uso', !!b.cuentas?.some(c => usadas.has(claveSaldo(c))));
-}
-function pintarPanelSaldos() {
-  const pop = $('sal-pop');
-  const rejilla = h('div', {class: 'sal-rejilla'}, ...SAL.lista.map(c => {
-    const svg = crearAnillo(84); pintarAnillo(svg, c);
-    return h('div', {class: 'sal-carta'}, svg, h('b', {text: `${PROV[c.proveedor][0]} · ${c.nombre}`}), ...lineasSaldo(c).map(t => h('span', {text: t})));
-  }));
-  pop.replaceChildren(h('header', {}, h('b', {text: 'Cuotas de IA'}), h('span', {class: 'relleno'}),
-    h('button', {type: 'button', class: 'btn peq', text: 'Refrescar', onclick: async e => {
-      e.stopPropagation(); e.target.disabled = true; e.target.textContent = 'Consultando…';
-      await fetch('/api/saldos/refrescar', {method: 'POST'});
-    }}),
-    h('button', {type: 'button', class: 'btn peq', text: 'Configuración → Cuentas', onclick: () => { pop.hidden = true; abrirConfiguracion('cuentas'); }})), rejilla);
-}
-function alternarPanelSaldos() {
-  const pop = $('sal-pop'); $('sal-tip').hidden = true;
-  if (pop.hidden) pintarPanelSaldos();
-  pop.hidden = !pop.hidden;
-}
-/** Cuánto lleva usado de su cuota la cuenta de cada agente (la ventana más apretada): el halo de su orbe se adelgaza con eso. */
-function actualizarCuotas() {
-  for (const a of cfg.agentes) {
-    const del = SAL.lista.filter(c => c.proveedor === a.proveedor);
-    const c = (a.proveedor === 'claude' && del.find(x => x.nombre === S.cuentaDe.get(a.id))) || del[0];
-    M.cuotas.set(a.id, c && c.estado === 'ok' ? Math.min(1, porPresion(c)[0]?.usado ?? 0) : 0);
-    // Anillo del director: lo que le queda a la cuenta que lo está atendiendo.
-    if (a.id === cfg.director) {
-      const f = a.proveedor === 'claude' && cuentaActiva() ? fraccionCta(cuentaActiva()) : null;
-      const usado = f ?? (c && c.estado === 'ok' ? porPresion(c)[0]?.usado ?? null : null);
-      M.restante = usado === null ? null : Math.max(0, 1 - usado);
-    }
-    // Eclipse: sin cuota (o todas las cuentas de Claude agotadas) hasta la hora de reinicio.
-    const activas = a.proveedor === 'claude' ? CTA.datos?.cuentas.filter(x => x.activa) ?? [] : [];
-    const agotadas = activas.length > 0 && activas.every(x => x.estado === 'agotada');
-    if (!SAL.sinCuota[a.id] && !agotadas) { M.eclipses.delete(a.id); continue; }
-    const ahora = Date.now() / 1000;
-    const hasta = agotadas ? Math.min(...activas.map(x => x.agotada_hasta ?? Infinity)) : c ? porPresion(c)[0]?.reinicia : null;
-    M.eclipses.set(a.id, {desde: M.eclipses.get(a.id)?.desde ?? ahora, hasta: Number.isFinite(hasta) && hasta > ahora ? hasta : null});
-  }
-}
-/** Lo que queda del enfriamiento (1 → 0); sin hora de reinicio conocida, el aro queda entero. */
-function eclipseDe(id) {
-  const e = M.eclipses.get(id); if (!e) return null;
-  return {resta: e.hasta ? Math.min(1, Math.max(0, (e.hasta - Date.now() / 1000) / (e.hasta - e.desde))) : 1};
-}
-const colorCta = nombre => colorOk(CTA.datos?.cuentas.find(c => c.nombre === nombre)?.color);
-function recibirSaldos(d) {
-  SAL.lista = d.lista; SAL.sinCuota = d.sin_cuota ?? {};
-  actualizarCuotas();
-  pintarSaldos();
-  if (!$('sal-pop').hidden) pintarPanelSaldos();
-}
-/** Sección «Cuotas de IA» de la pestaña Sistema: una línea por ventana. */
-function cajaCuotas() {
-  const caja = h('div', {class: 'sis-caja sis-cuotas'}, cabCaja('CUOTAS DE IA'));
-  for (const c of SAL.lista) {
-    const quien = `${PROV[c.proveedor][0]}·${c.nombre}`;
-    if (!c.ventanas.length) { caja.append(h('div', {class: 'sis-cuota mute'}, h('span', {text: quien}), h('span', {text: c.motivo ?? 'sin datos'}))); continue; }
-    for (const v of c.ventanas) {
-      const n = Math.round(fraccionAnillo(c, v) * 10);
-      const fin = v.id === 'saldo' && c.saldo_monetario ? dineroTxt(c.saldo_monetario) : `${Math.round(v.usado * 100)}%${cuandoReinicia(v) ? ` ↺${cuandoReinicia(v)}` : ''}`;
-      caja.append(h('div', {class: 'sis-cuota'}, h('span', {text: quien}), h('span', {text: v.id === 'saldo' ? 'saldo' : v.id === '5h' ? 'sesión' : v.etiqueta.toLowerCase()}),
-        h('span', {style: `color:${c.estado === 'ok' ? COLOR_NIVEL[v.nivel] : 'var(--mute)'}`, text: `[${'█'.repeat(n)}${'░'.repeat(10 - n)}] ${fin}${c.estado === 'ok' ? '' : ' (viejo)'}`})));
-    }
-  }
-  if (!SAL.lista.length) caja.append(h('p', {class: 'vacio', text: 'Consultando cuotas…'}));
-  return caja;
-}
-document.addEventListener('click', e => { if (!e.target.closest('#sal-pop')) $('sal-pop').hidden = true; });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sal-pop').hidden) { e.stopPropagation(); $('sal-pop').hidden = true; } }, true);
-addEventListener('resize', pintarSaldos);
-setInterval(marcarUso, 1000);
-
 /* ---------- ventana propia: dentro de Lince.exe existe window.ipc (en un navegador, no) ---------- */
 if (window.ipc) {
   const orden = o => window.ipc.postMessage(o);
@@ -3928,18 +3770,19 @@ cargarDiag();
 cargarCuentas();
 rsvpConectar(); sistemaConectar(false);
 /* ---------- chip de Tailscale / acceso móvil ---------- */
-const chipTs = $('chip-ts'), menuTs = $('menu-ts');
+// v31: el acceso móvil vive en el indicador «en vivo» (debajo del punto), no en un chip aparte.
+const chipTs = $('conn'), menuTs = $('menu-ts');
 let ts = null;
 async function estadoTs() {
   try { const r = await fetch('/api/movil/estado'); if (!r.ok) return; ts = await r.json(); } catch { return; }
   const t = ts.tailscale;
   const [e, txt, ayuda] = t.backend === 'NeedsLogin' ? ['ambar', 'sin sesión', 'Tailscale: inicia sesión']
-    : !ts.activo ? ['gris', 'apagado', 'Acceso móvil desactivado']
-    : t.backend !== 'Running' ? ['gris', 'apagado', 'Tailscale apagado o no instalado']
-    : t.serve === 'activo' && t.https_ok ? ['verde', 'remoto activo', `https://${t.dns}/movil`]
+    : !ts.activo ? ['gris', 'remoto: no', 'Acceso móvil desactivado']
+    : t.backend !== 'Running' ? ['gris', 'remoto: no', 'Tailscale apagado o no instalado']
+    : t.serve === 'activo' && t.https_ok ? ['verde', 'remoto: sí', `https://${t.dns}/movil`]
     : ['ambar', 'revisar', t.error || 'Acceso móvil incompleto'];
-  chipTs.hidden = !t.instalado && !ts.activo; chipTs.dataset.e = e; $('chip-ts-t').textContent = txt;
-  chipTs.title = ayuda; chipTs.setAttribute('aria-label', `Acceso móvil: ${txt}`);
+  $('chip-ts-t').hidden = !t.instalado && !ts.activo; chipTs.dataset.e = e; $('chip-ts-t').textContent = txt;
+  chipTs.title = `Conexión con Lince · ${ayuda} · clic: acceso móvil`; chipTs.setAttribute('aria-label', `Conexión: ${$('conn-t').textContent} · acceso móvil: ${txt}`);
 }
 function cerrarMenuTs() { menuTs.hidden = true; chipTs.setAttribute('aria-expanded', 'false'); }
 chipTs.addEventListener('click', async () => {
@@ -3967,7 +3810,7 @@ async function abrirAsistente() {
   m.abrirAsistente({h, abrirModal, abrirConfiguracion});
 }
 fetch('/api/asistente').then(r => r.json()).then(d => { if (d.pendiente) { fetch('/api/asistente', {method: 'POST'}); abrirAsistente(); } }).catch(e => console.warn('sin asistente', e));
-window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, crearSesion, activar, cerrarSesion,get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota, abrirInspector };
+window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, crearSesion, activar, cerrarSesion,get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota, abrirInspector, EDITOR };
 window.__carga?.paso('conectando agentes…');
 for (const v of await (await fetch('/api/sesiones')).json()) añadirSesion(v);
 const ultima = ls.get('lince.activa');

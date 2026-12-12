@@ -4,7 +4,7 @@
 
 <h1 align="center">LINCE</h1>
 
-<p align="center"><strong>Dirige tu propio equipo de IA en 3D.</strong></p>
+<p align="center"><strong>Orquestador de agentes e IDE para programar con IA.</strong><br>Dirige tu propio equipo de modelos en 3D y escribe código a su lado, en la misma ventana.</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Rust-estable-b7410e" alt="Rust">
@@ -18,15 +18,18 @@
   <a href="docs/media/lince-promo.mp4"><img src="docs/media/lince-demo.gif" alt="Lince en acción: el Director repartiendo trabajo y la cámara volando al cerebro de archivos" width="880"></a>
 </p>
 
-<p align="center"><a href="docs/media/lince-promo.mp4">▶ Ver el video completo (28 s)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
+<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Ver el video completo (28 s)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
 
 <!-- GitHub no incrusta un .mp4 por ruta relativa. Para verlo dentro de la página, arrastra docs/media/lince-promo.mp4 al
      editor web de este README (o a una Release) y pega aquí la dirección que te genere. -->
 
 ## Qué es
 
-Una aplicación de escritorio para Windows que dirige a los agentes de IA que ya usas por línea de comandos.
-Un **Director** reparte el trabajo, otros exploran, implementan y revisan, y tú ves todo en un mapa 3D en vivo.
+Una aplicación de escritorio para Windows con dos mitades que trabajan juntas:
+
+- **Orquestador:** dirige a los agentes de IA que ya usas por línea de comandos. Un **Director** reparte el trabajo, otros exploran, implementan y revisan, y tú ves todo en un mapa 3D en vivo.
+- **Entorno de programación (IDE):** editor de código, comparador, buscador, formato automático y terminal. Abres lo que tocó un agente con un clic, ves qué cambió y le pides el siguiente arreglo sobre las líneas que seleccionas.
+
 Corre en tu equipo: no hay servidor de Lince ni cuenta que crear. Los modelos, en cambio, son servicios de terceros: lee [¿Es local?](#es-local).
 
 ## ¿Es local?
@@ -39,12 +42,91 @@ Corre en tu equipo: no hay servidor de Lince ni cuenta que crear. Los modelos, e
 
 Políticas de privacidad: [Anthropic (Claude)](https://www.anthropic.com/legal/privacy) · [Google (Gemini)](https://policies.google.com/privacy) · [NVIDIA](https://www.nvidia.com/en-us/about-nvidia/privacy-policy/) · [DeepSeek](https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html) · [OpenCode](https://opencode.ai/legal/privacy-policy) · [OpenAI](https://openai.com/policies/privacy-policy/)
 
-## Lo que puedes hacer
+## Programa en Lince
+
+<p align="center"><img src="docs/media/lince-ide.gif" alt="Recorrido por el editor, la IA sobre la selección, el comparador, la búsqueda y la terminal" width="880"></p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/media/observatorio.webp" alt="Observatorio con los agentes en órbita y la bitácora" width="100%">
+      <img src="docs/media/ide-editor.webp" alt="Editor de código con varias pestañas abiertas" width="100%">
+      <h3>Editor de código</h3>
+      El motor de VS Code (Monaco) en pestañas junto a tu proyecto. Si un agente cambia el archivo, lo ves al momento.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-ia.webp" alt="Barra para pedir a la IA un cambio sobre las líneas seleccionadas" width="100%">
+      <h3>Pedir a la IA sobre tu selección</h3>
+      Marca unas líneas, pulsa <code>Ctrl+I</code> y escribe qué quieres. El Director recibe el archivo, las líneas y el código.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-comparar.webp" alt="Comparación lado a lado del antes y el después de una orden" width="100%">
+      <h3>Comparar antes y después</h3>
+      Contra el último commit, o lo que hizo cada orden con el botón <code>±</code> del chat.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-terminal.webp" alt="Terminal de PowerShell corriendo los tests del proyecto" width="100%">
+      <h3>Terminal</h3>
+      PowerShell de verdad en la carpeta del proyecto con <code>Ctrl+Ñ</code>. Solo desde tu PC.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-buscar.webp" alt="Búsqueda de un texto en todos los archivos" width="100%">
+      <h3>Buscar en todo el proyecto</h3>
+      <code>Ctrl+Shift+F</code> encuentra el texto y salta a la línea.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-abrir.webp" alt="Lista para abrir un archivo escribiendo parte de su nombre" width="100%">
+      <h3>Abrir por el nombre</h3>
+      <code>Ctrl+P</code> y unas letras bastan.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-python.webp" alt="Aviso de Ruff sobre una variable que no existe en Python" width="100%">
+      <h3>Errores y formato</h3>
+      Ruff marca los errores de Python mientras escribes. <code>Alt+Shift+F</code> ordena el código con Prettier o Ruff.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-autoria.webp" alt="Autor, fecha y commit de la línea del cursor" width="100%">
+      <h3>Autoría por línea</h3>
+      Quién cambió la línea, cuándo y en qué commit: tú o uno de tus agentes.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-markdown.webp" alt="Texto Markdown con su vista previa al lado" width="100%">
+      <h3>Markdown con vista previa</h3>
+      Escribes a la izquierda y lo ves terminado a la derecha.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-emmet.webp" alt="Sugerencia de Emmet al escribir una abreviatura en HTML" width="100%">
+      <h3>Emmet</h3>
+      Escribe <code>ul&gt;li*3</code>, pulsa <code>Tab</code> y aparece el HTML completo.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/ide-web.webp" alt="Página web del proyecto abierta en una pestaña" width="100%">
+      <h3>Tu página, en una pestaña</h3>
+      El HTML del proyecto a pantalla completa, sin cambiar de programa.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/atajos.webp" alt="Configuración de los atajos de teclado" width="100%">
+      <h3>Atajos a tu gusto</h3>
+      Cambia cualquier combinación en Configuración → Atajos; Lince avisa si se repite.
+    </td>
+  </tr>
+</table>
+
+## Dirige a tu equipo
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/observatorio-v2.webp" alt="Observatorio con los agentes en órbita y la bitácora" width="100%">
       <h3>Observatorio de agentes</h3>
       Cada puesto en su órbita, con lo que está haciendo, su bitácora en el tiempo y cada orden con su resultado y «Deshacer».
     </td>
@@ -76,6 +158,18 @@ Políticas de privacidad: [Anthropic (Claude)](https://www.anthropic.com/legal/p
       <img src="docs/media/historial.webp" alt="Historial de conversaciones como constelación" width="100%">
       <h3>Historial</h3>
       Tus conversaciones conectadas por proyecto y por los archivos que tocaron; vuelve a cualquiera con un clic.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/media/sistemas.webp" alt="Sistemas de agentes con su estado y sus informes" width="100%">
+      <h3>Sistemas que trabajan solos</h3>
+      Encarga una misión a otro equipo, prográmala cada día o cada semana y recibe el informe cuando termina.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/media/monitor.webp" alt="Monitor del sistema con procesador, memoria y red" width="100%">
+      <h3>Monitor del sistema</h3>
+      Procesador, memoria, red y discos a la vista mientras tus agentes trabajan.
     </td>
   </tr>
 </table>
@@ -183,6 +277,8 @@ Cada persona lo usa bajo su propia responsabilidad. El software se entrega **sin
 
 MIT: ver [LICENSE](LICENSE). Copyright (c) 2026 Esteban A. Muñoz Cáceres y colaboradores de Lince.
 
+El entorno de programación incluye [Monaco Editor](https://github.com/microsoft/monaco-editor), [Prettier](https://prettier.io), [Ruff](https://github.com/astral-sh/ruff), [emmet-monaco-es](https://github.com/troy351/emmet-monaco-es) y [xterm.js](https://xtermjs.org), todos con licencia MIT; cada una está junto a su código en `ui/vendor`.
+
 El fondo estrellado usa la panorámica de la Vía Láctea de ESO/S. Brunier (Creative Commons Atribución 4.0), reducida y muy difuminada: ver [assets/espacio/LICENCIAS.md](assets/espacio/LICENCIAS.md).
 
 <p align="center"><strong>Creado por Esteban A. Muñoz Cáceres (desarrollador principal)</strong></p>
@@ -191,7 +287,7 @@ El fondo estrellado usa la panorámica de la Vía Láctea de ESO/S. Brunier (Cre
 
 ## English
 
-**Lince** — direct your own AI team in 3D. A Windows desktop app that orchestrates command-line AI agents: a Director splits the
+**Lince** — an AI agent orchestrator and IDE. A Windows desktop app with a built-in code editor (ask AI about a selection, side-by-side diff, project search, formatting, terminal) that also orchestrates command-line AI agents: a Director splits the
 work, others explore, implement and review, and you watch it live on a 3D map, with navigable "brains" for your notes, memory,
 history and MCP servers. Per-user, unsigned installer; data in `%LOCALAPPDATA%\Lince`; keys encrypted with DPAPI.
 **Is it local?** The app is: it runs entirely on your PC, with no Lince servers and no telemetry. The models are not: you use them

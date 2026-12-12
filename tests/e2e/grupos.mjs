@@ -1,4 +1,4 @@
-// Grupos de sistemas agénticos (v29): sus miembros se juntan y una nebulosa de su color los envuelve; se editan en la pestaña Sistemas.
+﻿// Grupos de sistemas agénticos (v29): sus miembros se juntan y una nebulosa de su color los envuelve; se editan en la pestaña Sistemas.
 //   GPU=1 CAPTURA=<carpeta> node tests/e2e/grupos.mjs
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
@@ -59,6 +59,8 @@ SIS.forEach(([nombre, pos], i) => writeFileSync(join(sis, `x${1700000000 + i}-${
   id: `x${1700000000 + i}-${i}`, nombre, modelo: 'falso', contrato: {objetivo: 'prueba', carpeta: proyecto, fuera_de_alcance: '', criterio_exito: ''},
   escribe: false, permanente: true, fase: nombre === 'informes' ? 'espera' : 'listo', creado: 1, origen: 's0', pos,
   // «informes» trae una entrega por revisar: su Voyager queda en órbita alrededor del director.
+  // «contabilidad»: ronda programada que se aprobó sola; su Voyager también orbita hasta que abres su entrega.
+  ...(nombre === 'contabilidad' ? {fase: 'cumplido', auto_aprobar: true, cada_horas: 168, proxima: 4102444800, entrega: {resumen: '# Ronda semanal', archivos: [], evidencia: ''}} : {}),
   ...(nombre === 'informes' ? {entrega: {resumen: '# Informe de prueba\n\n## Lo que importa\n\n1. **Algo** · [leer completa](https://example.com/nota)\n\n| a | b |\n|---|---|\n| 1 | 2 |', archivos: [], evidencia: ''}} : {}),
   equipo: ['uno', 'dos'].map(n => ({id: n, nombre: n, rol: 'x', modelo: 'falso', escribe: false, mcp: []})), equipo_fijo: true,
 })));
@@ -108,7 +110,8 @@ try {
 
   // 4. Arrastrar con el ratón su tarjeta fuera del grupo (a «Suelta aquí») y luego de vuelta sobre el grupo.
   const arrastrar = async (desde, hasta) => {
-    await pag.locator(hasta).first().scrollIntoViewIfNeeded(); await pag.locator(desde).first().scrollIntoViewIfNeeded();
+    // Primero el origen y después el destino: con tarjetas más altas (v31) el destino quedaba fuera de la vista.
+    await pag.locator(desde).first().scrollIntoViewIfNeeded(); await pag.locator(hasta).first().scrollIntoViewIfNeeded();
     const a = await pag.locator(desde).first().boundingBox(), b = await pag.locator(hasta).first().boundingBox();    await pag.mouse.move(a.x + 10, a.y + a.height / 2); await pag.mouse.down();
     await pag.mouse.move(b.x + b.width / 2, b.y + b.height / 2, {steps: 8}); await pag.mouse.up(); await dormir(500);
   };
@@ -116,7 +119,7 @@ try {
   const obj = '#agentes .ag-sis:has(.ag-nom:text-is("contabilidad")) .ag-obj';
   await arrastrar(obj, '#agentes .ag-sueltos');
   assert.equal(await grupoDeConta(), '', 'arrastrada fuera del grupo');
-  await arrastrar(obj, '#agentes .ag-grupo .ag-grupo-cab');
+  await arrastrar(obj, '#agentes .ag-grupo .ag-sis:last-child'); // la última tarjeta del grupo: lo más cerca del origen
   assert.equal(await grupoDeConta(), 'audiovisual', 'arrastrada de vuelta al grupo');
   await pag.evaluate(() => window.__lince.M.verSistema('global')); await dormir(2200); await captura('2-global');
 
@@ -124,7 +127,12 @@ try {
   const seguir = await pag.evaluate(async () => {
     const {M} = window.__lince, H = M.hijos, id = H.ids().find(i => H.nodo(i).s.nombre === 'agente-beta');
     M.seguirOrbe(id, 'uno');
-    await new Promise(r => setTimeout(r, 4500));
+    // Espera por el reloj de la escena, no por reloj de pared: con WebGL por software (pocos fps) el viaje tarda más en tiempo real.
+    const lim = performance.now() + 20000; let t0 = null;
+    while (performance.now() < lim) {
+      await new Promise(r => setTimeout(r, 100));
+      if (M.seguir?.listo) { t0 ??= M.t; if (M.t - t0 > 1.6) break; }
+    }
     const p = H.posOrbe(id, 'uno', M.camara.position.clone());
     const colores = [...H.nodo(id).sol.nodos.values()].map(nd => '#' + nd.mesh.material.color.getHexString());
     return {vista: M.vista.id === id, dist: Math.round(M.camara.position.distanceTo(p)), sigue: !!M.seguir?.listo, colores};
@@ -155,7 +163,15 @@ try {
   // «Archivar» la copia a la carpeta elegida, la guarda en el historial y la sonda se va.
   await pag.evaluate(() => window.__lince.M.verSistema('principal')); await dormir(2600);
   const idInf = await pag.evaluate(() => { const H = window.__lince.M.hijos; return H.ids().find(i => H.nodo(i).s.nombre === 'informes'); });
-  await esperar(() => pag.evaluate(() => window.__lince.M.efectos.orbitando === 1));
+  await esperar(() => pag.evaluate(() => window.__lince.M.efectos.orbitando === 2));
+  const idCont = await pag.evaluate(() => { const H = window.__lince.M.hijos; return H.ids().find(i => H.nodo(i).s.nombre === 'contabilidad'); });
+  await pag.evaluate(i => document.getElementById(`nb-${i}-dir`).click(), idCont);
+  await esperar(() => pag.$('.modal button:has-text("Ver última entrega")'));
+  await pag.click('.modal button:has-text("Ver última entrega")');
+  await esperar(() => pag.$('.modal.disco-modal .disco-hoja .md h1'));
+  await pag.keyboard.press('Escape');
+  await esperar(() => pag.evaluate(() => window.__lince.M.efectos.orbitando === 1), 10000);
+  console.log('ronda aprobada sola: voyager en órbita → «Ver última entrega» → la sonda se va');
   const punto = await pag.evaluate(() => {
     const {M} = window.__lince, s = M.hijos.sondasEnOrbita()[0], v = s.getWorldPosition(M.camara.position.clone()).project(M.camara);
     const r = M.controles.domElement.getBoundingClientRect();
@@ -181,6 +197,38 @@ try {
   await esperar(() => pag.$('.modal.disco-modal .disco-hoja .md h1'));
   console.log(`entrega: voyager en órbita → disco → archivada → historial ${hist}`);
   await pag.keyboard.press('Escape');
+  // El mismo historial desde el panel: 📜 en la tarjeta → «Informes» abierto → clic → el disco.
+  await pag.evaluate(i => document.querySelector(`#agentes li[data-id="${i}"] button[title="Informes"]`).click(), idInf);
+  await esperar(() => pag.$(`#agentes li[data-id="${idInf}"] .ag-informes .ag-hist`));
+  await pag.evaluate(i => document.querySelector(`#agentes li[data-id="${i}"] .ag-informes .ag-hist`).click(), idInf);
+  await esperar(() => pag.$('.modal.disco-modal .disco-hoja .md h1'));
+  console.log('panel: Informes → disco');
+  await pag.keyboard.press('Escape');
+  // B5: buscar en todos los informes → resultado → su disco. B6: la ficha móvil trae los informes guardados.
+  const busca = await (await fetch(`${URL_}/api/entregas/buscar?q=${encodeURIComponent('INFORME prueba')}`)).json();
+  assert.equal(busca.resultados.length, 1, 'el buscador encuentra el informe archivado (todas las palabras, sin mayúsculas)');
+  await pag.evaluate(() => [...document.querySelectorAll('#agentes .mcp-cab button')].find(b => b.textContent === 'Buscar…').click());
+  await pag.fill('.modal input[type=search]', 'prueba');
+  await esperar(() => pag.$('.modal .ag-busca .ag-hist'));
+  await pag.click('.modal .ag-busca .ag-hist');
+  await esperar(() => pag.$('.modal.disco-modal .disco-hoja .md h1'));
+  await pag.keyboard.press('Escape');
+  const fm = await (await fetch(`${URL_}/api/movil/sistemas/${idInf}`)).json();
+  assert.equal(fm.informes?.length, 1, 'la ficha móvil trae el informe');
+  console.log('buscar → disco; ficha móvil con informes');
+  // B7: un archivo soltado desde Windows sobre una carpeta del panel Archivos se copia ahí (no va al chat).
+  mkdirSync(join(proyecto, 'docs'), {recursive: true});
+  const suelto = join(tmp, 'suelto.txt'); writeFileSync(suelto, 'hola');
+  await pag.evaluate(() => window.__lince.mostrarModulo('arch')); // sin {usuario}: no vuela la cámara (el paso 6 parte de la vista actual)
+  await esperar(() => pag.$('#arbol li[data-dir="1"]'));
+  await pag.evaluate(r => {
+    const b = document.querySelector('#arbol li[data-dir="1"]').getBoundingClientRect();
+    window.__soltarEn = [(b.left + 30) * devicePixelRatio, (b.top + 8) * devicePixelRatio];
+    window.__soltar({fase: 'suelta', shift: false, rutas: [{ruta: r, nombre: 'suelto.txt', dir: false}]});
+  }, suelto);
+  await esperar(() => existsSync(join(proyecto, 'docs', 'suelto.txt')));
+  console.log('soltar desde Windows sobre Archivos → copiado en la carpeta');
+  await pag.evaluate(() => window.__lince.mostrarModulo('agentes'));
   // 5b. Una entrega manda una sonda tipo Voyager (parábola, brazos, baliza) del sistema al principal.
   const voy = await pag.evaluate(async () => {
     const {M} = window.__lince, H = M.hijos, id = H.ids().find(i => H.nodo(i).s.nombre === 'agente-beta');

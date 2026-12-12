@@ -1,4 +1,4 @@
-﻿use super::*;
+use super::*;
 
 // ---------- ORP ----------
 
@@ -205,6 +205,7 @@ fn parse_atajo_casos() {
     assert_eq!(formatear_atajo(&parse_atajo("Ctrl+Escape").unwrap()), "Ctrl+Esc");
     assert_eq!(parse_atajo("Ctrl+Up").unwrap().vk, 0x26);
     assert_eq!(parse_atajo("Ctrl+1").unwrap().vk, 0x31);
+    assert_eq!(normalizar_atajo("ctrl+ñ").unwrap(), "Ctrl+Ñ");
 
     let a = parse_atajo("Ctrl+Alt+Shift+Win+Q").unwrap();
     assert_eq!(a.mods, 15);
@@ -213,7 +214,7 @@ fn parse_atajo_casos() {
 
 #[test]
 fn parse_atajo_errores() {
-    for malo in ["R", "Ctrl", "Ctrl+Alt", "Ctrl+A+B", "Ctrl+Ñ", "Ctrl+F13", "", "Ctrl++", "+", "Ctrl+Alt+"] {
+    for malo in ["R", "Ctrl", "Ctrl+Alt", "Ctrl+A+B", "Ctrl+€", "Ctrl+F13", "", "Ctrl++", "+", "Ctrl+Alt+"] {
         assert!(parse_atajo(malo).is_err(), "debería fallar: {malo:?}");
     }
 }

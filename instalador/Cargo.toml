@@ -1,6 +1,6 @@
 [package]
 name = "lince-setup"
-version = "0.1.0"
+version = "2.0.0"
 edition = "2024"
 
 # Aparte a propósito: no es miembro del crate principal (así `cargo test` de Lince no exige un lince.exe ya compilado).

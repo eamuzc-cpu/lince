@@ -1235,3 +1235,346 @@ body.reducir .previo3d .orb,body.reducir .previo3d .nuc-halo,body.reducir .mapa3
 .ag-cheq-t b{font-weight:500}
 .ag-cheq-sol{color:var(--ambar)}
 .ag-botones .btn:disabled{opacity:.45;cursor:default}
+
+/* ── v31 · panel de Sistemas: instrumento de observatorio (tarjetas con riel de estado, chips, filas de historial) ── */
+#agentes{--sup:color-mix(in srgb,var(--graf) 88%,#fff 2%);--borde:rgba(234,230,223,.07);--borde2:rgba(234,230,223,.14);padding-bottom:16px}
+#agentes .ag-titulo{display:flex;align-items:center;gap:10px;margin:18px 16px 10px;font:600 10.5px var(--f-tit);letter-spacing:.16em;color:var(--mute)}
+#agentes .ag-titulo::after{content:"";flex:1;height:1px;background:var(--borde)}
+#agentes .mcp-cab{padding:0 16px 12px;flex-wrap:wrap}
+#agentes .ag-lista{padding:0 14px 4px;gap:8px}
+#agentes .ag-sis{position:relative;background:linear-gradient(180deg,var(--sup),var(--graf));border:1px solid var(--borde);border-radius:10px;padding:12px 14px 12px 16px;gap:9px;box-shadow:inset 0 1px 0 rgba(255,255,255,.03),0 6px 18px -12px rgba(0,0,0,.7);transition:border-color .2s,transform .2s cubic-bezier(.16,1,.3,1)}
+#agentes .ag-sis::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--c);opacity:.85}
+#agentes .ag-sis:hover{border-color:var(--borde2)}
+#agentes .ag-sis.ag-min{padding:9px 12px 9px 16px}
+#agentes .ag-sis.ag-min::before{top:8px;bottom:8px}
+#agentes .ag-sis[data-fase=espera],#agentes .ag-sis[data-fase=propuesto]{border-color:color-mix(in srgb,var(--ambar) 45%,transparent);background:linear-gradient(180deg,color-mix(in srgb,var(--ambar) 7%,var(--graf)),var(--graf))}
+#agentes .ag-sis.ag-activa{border-color:color-mix(in srgb,var(--ambar) 55%,transparent)}
+#agentes .ag-cab{gap:9px}
+#agentes .ag-pt{width:7px;height:7px;border:0;background:color-mix(in srgb,var(--c) 55%,transparent)}
+#agentes .ag-sis[data-fase=corriendo] .ag-pt{box-shadow:0 0 0 0 color-mix(in srgb,var(--c) 60%,transparent);animation:agLate 1.8s ease-out infinite}
+@keyframes agLate{to{box-shadow:0 0 0 7px transparent}}
+body.reducir #agentes .ag-pt{animation:none}
+#agentes .ag-nom{font:600 14px var(--f-tit);letter-spacing:-.01em}
+#agentes .ag-fase{font:500 10.5px var(--f-mono);padding:2px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--c) 40%,transparent);background:color-mix(in srgb,var(--c) 10%,transparent);white-space:nowrap}
+#agentes .ag-inf-btn{flex:none;background:none;border:1px solid var(--borde2);border-radius:999px;padding:2px 9px;color:var(--mute);font:500 10.5px var(--f-mono);cursor:pointer;transition:color .15s,border-color .15s}
+#agentes .ag-inf-btn:hover{color:var(--ambar);border-color:var(--ambar)}
+#agentes .ag-inf-btn:active,#agentes .btn:active{transform:translateY(1px)}
+#agentes .ag-obj{font-size:13px;line-height:1.5;color:color-mix(in srgb,var(--hueso) 82%,transparent)}
+#agentes .ag-motivo{font-size:12px;line-height:1.45;padding:7px 10px;border-radius:7px;background:rgba(255,255,255,.025);border:1px solid var(--borde)}
+#agentes .ag-equipo{font:400 11px/1.5 var(--f-mono)}
+#agentes .ag-barra{height:4px;border-radius:4px;background:rgba(255,255,255,.06);overflow:hidden}
+#agentes .ag-barra i{border-radius:4px}
+#agentes .ag-gasto{margin-top:-3px}
+#agentes .ag-campo{gap:10px}
+#agentes .ag-campo select{background:var(--obs);border:1px solid var(--borde2);border-radius:6px;color:var(--hueso);padding:4px 8px;font:12px var(--f-ui)}
+#agentes .ag-contrato{border-top:1px solid var(--borde);padding-top:8px}
+#agentes .ag-contrato+.ag-contrato{border-top:0;padding-top:0}
+#agentes .ag-contrato>summary{list-style:none;display:flex;align-items:center;gap:8px;font:500 11px var(--f-mono);color:var(--mute);padding:3px 0;transition:color .15s}
+#agentes .ag-contrato>summary::-webkit-details-marker{display:none}
+#agentes .ag-contrato>summary::before{content:"";width:5px;height:5px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .2s;flex:none}
+#agentes .ag-contrato[open]>summary::before{transform:rotate(45deg)}
+#agentes .ag-contrato>summary:hover{color:var(--hueso)}
+#agentes .ag-contrato>p{padding-left:13px;line-height:1.5}
+#agentes .ag-contrato b{color:var(--hueso);font-weight:500}
+#agentes .ag-informes>summary{color:color-mix(in srgb,var(--ambar) 80%,var(--mute))}
+#agentes .ag-historial{flex-direction:column;flex-wrap:nowrap;gap:2px;margin:6px 0 2px 13px}
+#agentes .ag-hist,.ag-ficha-orbe .ag-hist{display:block;width:100%;text-align:left;text-transform:none;letter-spacing:0;font:400 12px var(--f-mono);padding:7px 10px;border:1px solid transparent;border-radius:6px;color:var(--hueso);background:rgba(255,255,255,.02)}
+#agentes .ag-hist:hover,.ag-ficha-orbe .ag-hist:hover{border-color:color-mix(in srgb,var(--ambar) 50%,transparent);background:color-mix(in srgb,var(--ambar) 8%,transparent)}
+.ag-ficha-orbe .ag-historial{flex-direction:column;flex-wrap:nowrap;gap:2px}
+#agentes .ag-botones{gap:6px;padding-top:2px}
+#agentes .ag-sis>.ag-botones{border-top:1px solid var(--borde);padding-top:10px}
+#agentes .btn{border-radius:6px;border-color:var(--borde2);letter-spacing:.06em}
+#agentes .ag-grupo{margin:0 14px 10px;border:1px solid var(--borde);border-left:3px solid;border-radius:12px;background:rgba(255,255,255,.015)}
+#agentes .ag-grupo-cab{padding:10px 12px}
+#agentes .ag-grupo .ag-lista{padding:0 8px 8px}
+#agentes .ag-sueltos.ag-vacio,#agentes .ag-vacio{color:var(--mute);font-size:12.5px;line-height:1.5}
+#agentes .ag-sueltos.ag-vacio{border-radius:10px;border-color:var(--borde2);margin:0 14px 10px}
+#agentes .ag-archivo{margin:6px 14px 0;border-top:1px solid var(--borde)}
+#agentes .ag-archivo>summary{padding:10px 2px;font:500 11px var(--f-mono);color:var(--mute)}
+#agentes .ag-ver{padding:4px 16px 0}
+
+/* explorador: arrastrar y soltar */
+#arbol li.arrastra>button{opacity:.45}
+#arbol li.suelta>button,#arbol.suelta{outline:1px dashed var(--ambar);outline-offset:-1px;background:rgba(229,154,56,.08)}
+.menu button.pel:hover{color:var(--berm)}
+
+/* v31: indicador compacto. Punto arriba; «en vivo» y el acceso remoto debajo, en dos líneas cortas. Clic: menú de acceso móvil. */
+.conn{flex-direction:column;justify-content:center;gap:2px;background:none;border:0;padding:2px 6px;margin-right:4px;font:400 9.5px/1.05 var(--f-mono);cursor:pointer;text-align:center;border-radius:6px}
+.conn:hover{background:rgba(255,255,255,.04)}
+.conn .conn-ts{color:var(--mute)}
+.conn .conn-ts[hidden]{display:none}
+.conn[data-e=verde] .conn-ts{color:var(--cian)}
+.conn[data-e=ambar] .conn-ts{color:var(--ambar)}
+/* El chip de gasto por pestaña es opcional (Configuración › Interfaz). */
+body:not(.ver-gasto) .chip-gasto{display:none}
+#agentes .ag-nom{flex:1 1 6em;min-width:6em}
+#agentes .ag-cab .ag-fase{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+#agentes .ag-sis .ag-cab{flex-wrap:wrap;row-gap:6px}
+#agentes .ag-sis .ag-nom{flex:1 1 55%}
+
+/* B4: botón dentro del aviso flotante («Abrir» un informe recién llegado) */
+#toast .toast-acc{margin-left:10px;padding:3px 12px;border-radius:999px;border:1px solid var(--ambar);background:transparent;color:var(--ambar);font:600 12px var(--f-ui);cursor:pointer}
+#toast .toast-acc:hover{background:rgba(229,154,56,.14)}
+
+/* B5: resultados de «Buscar en los informes» */
+.ag-busca{max-height:min(56vh,520px);overflow:auto;margin-top:10px}
+.ag-busca .ag-hist{display:flex;flex-direction:column;align-items:flex-start;gap:3px;text-align:left;white-space:normal;height:auto;padding:8px 10px}
+.ag-busca .ag-busca-ext{color:var(--mute);font:12px/1.45 var(--f-ui);text-transform:none;letter-spacing:0}
+.modal .cuerpo input[type=search]{width:100%}
+
+/* ── v33 · Cook r01: tipografía. Mayúsculas monoespaciadas solo para datos (horas, números, rutas);
+   pestañas, botones, títulos de sección y prosa pasan a IBM Plex Sans en frase normal. Radios: botón 6 px, pill entera. ── */
+.d-tab,.d-lengueta .nom{font:500 12.5px var(--f-ui);letter-spacing:0;text-transform:none}
+.d-tab[aria-selected=true],.d-tab.activa{color:var(--hueso)}
+h2,.ag-titulo,.lista3d-titulo,.cfg-nav-g,.menu-dir .dir-sec{font:600 11.5px/1.2 var(--f-ui);letter-spacing:.01em;text-transform:none}
+.btn{font:500 12.5px/1.2 var(--f-ui);letter-spacing:0;text-transform:none;border-radius:6px;padding:6px 12px;transition:border-color .15s,background-color .15s,transform .1s}
+.btn:active:not([disabled]){transform:translateY(1px)}
+.btn.peq{padding:4px 10px}
+.pill{font:500 11.5px/1.3 var(--f-ui);letter-spacing:0;text-transform:none}
+.msg .quien{font:600 12px var(--f-ui);letter-spacing:0;text-transform:none}
+.msg .quien time,.msg .quien .h{font:400 11px var(--f-mono);color:var(--mute)}
+.msg.director .txt{font:400 13.5px/1.6 var(--f-ui)}
+.ll-bot{font:500 11.5px var(--f-ui);letter-spacing:0;text-transform:none}
+.m-tabs button{font:500 13px var(--f-ui);letter-spacing:0;text-transform:none}
+.modal label,.pv-setup label,.c-ficha h4,.duelo-campo{font:500 12px/1.3 var(--f-ui);letter-spacing:0;text-transform:none}
+.cola-chip b,.lista3d-orden,.ag-cheq-m{font-family:var(--f-ui);letter-spacing:0;text-transform:none}
+.chip{border-radius:6px}
+/* r01b: el panel Sistemas tenía reglas propias (v31) más específicas que las de arriba. */
+#agentes .ag-titulo{font:600 12px var(--f-ui);letter-spacing:0;text-transform:none}
+#agentes .btn{letter-spacing:0}
+#agentes .mcp-cab{font:400 12px var(--f-ui);color:var(--mute);align-items:center;gap:10px}
+#agentes .mcp-cab .ag-botones{gap:5px}
+#agentes .mcp-cab .btn.peq{padding:4px 9px}
+#agentes .ag-fase,#agentes .ag-inf-btn{font:500 11.5px var(--f-ui)}
+#agentes .ag-contrato>summary,#agentes .ag-archivo>summary{font:500 12px var(--f-ui)}
+#agentes .ag-equipo{font:400 12px/1.5 var(--f-ui);color:var(--mute)}
+#agentes .ag-grupo{border-color:color-mix(in srgb,var(--g,var(--ret)) 28%,transparent);border-left-color:var(--g,var(--ret));background:color-mix(in srgb,var(--g,transparent) 4%,transparent)}
+
+/* ── v33 · Cook r02: jerarquía de acciones y calma de color (críticos r01: S02 el más débil). ── */
+/* Una acción principal por grupo: ámbar lleno con texto oscuro; destructiva en bermellón; el resto, fantasma. */
+.btn.pri,#agentes .btn.pri{background:var(--ambar);border-color:var(--ambar);color:#17120a;font-weight:600}
+.btn.pri:hover,#agentes .btn.pri:hover{background:#efa94d;border-color:#efa94d}
+.btn.pel{color:color-mix(in srgb,var(--berm) 85%,var(--hueso))}
+.btn.pel:hover{background:color-mix(in srgb,var(--berm) 12%,transparent)}
+#agentes .ag-sis>.ag-botones .btn.pel{margin-left:auto}
+/* Tarjeta que espera aprobación: sin fondo naranja entero; basta el riel y un borde tenue. */
+#agentes .ag-sis[data-fase=espera],#agentes .ag-sis[data-fase=propuesto]{background:linear-gradient(180deg,var(--sup),var(--graf));border-color:color-mix(in srgb,var(--ambar) 32%,transparent)}
+/* Texto secundario: nunca bajo 12 px. */
+#agentes .ag-gasto{font:400 12px var(--f-ui);font-variant-numeric:tabular-nums}
+.ll-bot,.msg .dur,.ll .dur{font-size:12px}
+/* Medidor de la barra: alerta como fondo teñido, no como borde de error. */
+.mini{border-radius:6px;border-color:transparent;background:rgba(255,255,255,.035)}
+.mini.alerta{border-color:transparent;background:color-mix(in srgb,var(--berm) 14%,transparent)}
+/* Menús: se despegan del fondo; la acción destructiva va aparte y en bermellón. */
+.menu{border-radius:8px;border-color:rgba(234,230,223,.1);box-shadow:0 10px 30px -6px rgba(0,0,0,.6)}
+.menu button{padding:7px 10px;border-radius:5px}
+.menu button.pel{color:color-mix(in srgb,var(--berm) 85%,var(--hueso))}
+#menu-orbe .dir-sec{padding:6px 10px 4px;font:600 11.5px var(--f-ui);color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* r02b: las acciones de la tarjeta caben en una fila (Eliminar al extremo derecho). */
+#agentes .ag-sis>.ag-botones{flex-wrap:nowrap;gap:5px}
+#agentes .ag-sis>.ag-botones .btn{padding:4px 8px;font-size:12px;white-space:nowrap}
+#agentes .mcp-cab>span{font:400 12px var(--f-ui)}
+
+/* ── v33 · Cook r03: monitor SISTEMA, árbol de archivos y tarjetas del chat. ── */
+/* Árbol: filas de 26 px, carpetas en hueso y archivos un tono más bajo; el marcador de carpeta es discreto. */
+.arbol button{padding:4px 8px;line-height:18px;border-radius:5px;color:color-mix(in srgb,var(--hueso) 72%,transparent)}
+.arbol li[data-dir="1"]>button{color:var(--hueso);font-weight:500}
+.arbol .d{color:color-mix(in srgb,var(--ambar) 75%,var(--mute));margin-right:2px}
+.arbol ul{border-left-color:rgba(234,230,223,.06)}
+/* Chat: la tarjeta en curso se marca con el color del agente atenuado, no con un borde casi blanco. */
+.llamada{border-radius:8px;border-color:rgba(234,230,223,.08)}
+.llamada[data-e=viva]{border-color:color-mix(in srgb,var(--c) 50%,transparent);box-shadow:0 0 0 3px color-mix(in srgb,var(--c) 8%,transparent)}
+.msg.usuario{border-radius:8px}
+
+/* ── v33 · Cook r04: S02 sigue siendo el más débil (cajas dentro de cajas, formas mezcladas). ── */
+/* Dentro de un grupo, las tarjetas no llevan borde propio: el grupo ya es el contenedor; solo el riel de estado. */
+#agentes .ag-grupo .ag-sis{border-color:transparent;background:rgba(255,255,255,.025);box-shadow:none}
+#agentes .ag-grupo .ag-sis:hover{border-color:var(--borde2)}
+/* «Informes» es un enlace de texto, no otra pastilla. */
+#agentes .ag-inf-btn{border:0;padding:2px 4px;border-radius:4px;color:color-mix(in srgb,var(--ambar) 70%,var(--mute))}
+#agentes .ag-inf-btn:hover{color:var(--ambar);background:color-mix(in srgb,var(--ambar) 10%,transparent)}
+/* Acciones de la tarjeta: pueden bajar de fila; Eliminar siempre al extremo derecho y sin chocar con el borde. */
+#agentes .ag-sis>.ag-botones{flex-wrap:wrap;row-gap:6px}
+/* Pestañas del cajón: aire lateral y la activa con subrayado ámbar, igual que las del lado derecho. */
+.d-tabs{padding:0 6px}
+.d-tab{padding:0 7px}
+/* Chat: cabecera de la tarjeta en sans; la hora queda en mono tabular. */
+.ll-quien{font:500 12px var(--f-ui)}
+.llamada .ll-cab time,.llamada .ll-t{font-variant-numeric:tabular-nums}
+
+/* ── v33 · Cook r05: texto secundario con piso de 11.5 a 12 px en toda la app, menú con íconos, árbol alineado. ── */
+.ll-meta,.ll-tool,.pr-fallo small,.puntos time,.hist-l2,.dir-badge,.chip-dir .dir-alc,.chip-dir .dir-resp,.msg.director .dir-mod-tag,
+.c-vecinos small,.notas-lista [role=option] .notas-ruta,.duelo-meta,.duelo-arch,.nodo2d span{font-size:11.5px}
+.chip-aviso,.chip-ais{font-size:11px}
+.notas-lista .notas-estado{font:600 11.5px/1 var(--f-ui);letter-spacing:0;text-transform:none}
+/* Menú: ícono de 14 px en una columna fija, el texto alineado en todas las filas. */
+.menu button{display:flex;align-items:center;gap:9px}
+.menu button>.ic{flex:none;color:var(--mute)}
+.menu button:hover>.ic{color:var(--hueso)}
+.menu button.pel>.ic{color:inherit}
+/* Árbol: los archivos se alinean con el nombre de las carpetas (el marcador ▸ ocupa ~2 caracteres mono). */
+.arbol li[data-dir="0"]>button{padding-left:23px}
+
+/* ── v33 · Cook r06: tarjeta de sistema abierta. Un solo acento por tarjeta, desplegables iguales, select propio. ── */
+/* «Espera tu aprobación» ya lo dicen el riel y la pastilla: el borde vuelve a ser neutro. */
+#agentes .ag-sis[data-fase=espera],#agentes .ag-sis[data-fase=propuesto]{border-color:var(--borde2)}
+/* Contrato e Informes se ven igual; el ámbar queda para el hover. */
+#agentes .ag-informes>summary{color:var(--mute)}
+#agentes .ag-contrato>summary:hover,#agentes .ag-informes>summary:hover{color:var(--ambar)}
+/* Bloques de la tarjeta separados por aire, no por líneas. */
+#agentes .ag-contrato{border-top:0;padding-top:2px}
+#agentes .ag-sis>.ag-botones{border-top:0;padding-top:4px}
+/* Selects con la misma piel que los botones (sin la flecha nativa de Windows). */
+select{appearance:none;-webkit-appearance:none;background-color:var(--obs);color:var(--hueso);border:1px solid var(--ret);border-radius:6px;
+  padding:5px 28px 5px 10px;font:400 12.5px var(--f-ui);cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
+  background-position:calc(100% - 15px) 52%,calc(100% - 10px) 52%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+select:hover{border-color:var(--borde2,#3a4448)}
+select:focus-visible{border-color:var(--ambar)}
+#agentes .ag-campo select{padding:4px 28px 4px 10px;background-color:var(--obs)}
+/* r06b: la regla v31 del panel usaba el atajo `background` y borraba la flecha; Eliminar (último) va al extremo derecho. */
+#agentes .ag-campo select{background-image:linear-gradient(45deg,transparent 50%,var(--mute) 50%),linear-gradient(135deg,var(--mute) 50%,transparent 50%);
+  background-position:calc(100% - 15px) 52%,calc(100% - 10px) 52%;background-size:5px 5px,5px 5px;background-repeat:no-repeat}
+#agentes .ag-sis>.ag-botones .btn:last-child{margin-left:auto}
+
+/* ── v33 · Cook r07: S02. Una sola pastilla de estado, un solo tipo de borde, una acción principal por zona. ── */
+/* Pastillas: tinte del color de estado, sin borde, 11.5 px. */
+.pill,#agentes .ag-fase{border:0;border-radius:999px;padding:2px 9px;font:500 11.5px/1.35 var(--f-ui);background:color-mix(in srgb,var(--c,var(--mute)) 14%,transparent);color:color-mix(in srgb,var(--c,var(--mute)) 80%,var(--hueso))}
+/* Bordes: todas las tarjetas con el mismo borde tenue; el color va solo en el riel izquierdo (estado o grupo). */
+#agentes .ag-sis,#agentes .ag-sis.ag-activa,#agentes .ag-sis[data-fase=espera],#agentes .ag-sis[data-fase=propuesto]{border-color:var(--borde)}
+#agentes .ag-grupo{border-color:var(--borde);border-left:3px solid var(--g,var(--ret));background:rgba(255,255,255,.012)}
+#agentes .ag-sis.ag-activa{background:linear-gradient(180deg,color-mix(in srgb,var(--ambar) 5%,var(--sup)),var(--graf))}
+/* r07b: las 4 acciones de una tarjeta caben en 280 px (faltaban ~5 px y Eliminar bajaba sola). */
+#agentes .ag-sis>.ag-botones{gap:4px}
+#agentes .ag-sis>.ag-botones .btn{padding:4px 7px}
+.conn{font-size:10.5px}
+
+/* ── v33 · Cook r08: S03 (monitor) y el aviso flotante. ── */
+/* Aviso flotante: tinte del estado con riel a la izquierda y sombra, no un rectángulo con borde chillón. */
+#toast{border:1px solid rgba(234,230,223,.1);border-left:3px solid var(--ambar);border-radius:8px;background:color-mix(in srgb,var(--ambar) 7%,var(--graf));box-shadow:0 12px 32px -8px rgba(0,0,0,.65);font-family:var(--f-ui)}
+#toast[data-e=no]{border-color:rgba(234,230,223,.1);border-left-color:var(--berm);background:color-mix(in srgb,var(--berm) 9%,var(--graf))}
+
+/* ── v33 · monitor ASCII (vuelve el estilo original) con reparto parejo: las columnas se estiran al ancho del panel
+   y las cajas de una fila miden lo mismo, sea cual sea el tamaño del panel de abajo. ── */
+.sis-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));align-items:stretch;gap:10px 18px}
+.sis-nucleos{justify-content:space-between}
+
+/* ── v33 · informe de crítica, los 10 hallazgos ── */
+/* 1. Dos grises: el de texto sube a contraste ~8:1; el apagado queda para bordes y líneas (--ret). */
+:root{--mute:#A4AEB1}
+.cfg-nav-g{color:var(--mute)}
+/* 2. Barra de arriba: una altura (28 px) y un radio (6 px); CPU/RAM como texto, sin caja que parezca un campo. */
+.tabbar .btn,.tabbar .mini,.tabbar .chip-dir{height:28px;border-radius:6px;box-sizing:border-box}
+.mini,.mini.alerta{background:none;border-color:transparent;padding:0 6px}
+.mini.alerta #mini-txt{color:var(--berm)}
+/* 3. Tarjeta del chat en curso: borde fino ámbar (actividad) y punto que late, no un borde blanco que parece foco. */
+.llamada[data-e=viva]{--c:var(--ambar);border-color:color-mix(in srgb,var(--ambar) 45%,transparent);box-shadow:none}
+.msg,.llamada{padding:10px 12px}
+/* 4. La fila que abrió el menú contextual queda marcada. */
+#arbol li.menu-sobre>button{background:rgba(229,154,56,.1);box-shadow:inset 2px 0 0 var(--ambar)}
+/* 5. Sistemas: dentro de un grupo, filas separadas por una línea (no cajas); barra de avance visible. */
+#agentes .ag-grupo .ag-sis{background:none;border:0;border-radius:0;border-top:1px solid rgba(234,230,223,.07)}
+#agentes .ag-grupo .ag-sis:first-of-type{border-top:0}
+#agentes .ag-barra{background:rgba(255,255,255,.12)}
+/* 6. Compositor: «Cancelar tarea» es fantasma y se pone rojo solo al pasar el mouse. */
+#cancelar.btn.pel{color:var(--mute);border-color:var(--ret);background:none}
+#cancelar.btn.pel:hover{color:var(--berm);border-color:var(--berm)}
+/* 7. Etiqueta tapada por una tarjeta de resultado: se atenúa. */
+.nodo3d-r>.tapada{opacity:.22;transition:opacity .2s}
+/* 9. El aviso flotante va arriba, bajo la barra: abajo tapaba la bitácora y el compositor. */
+#toast{top:54px;bottom:auto}
+/* 10. Ruta cortada al principio; con 5 pestañas o más en un panel angosto, solo la activa muestra su nombre. */
+#arch-ruta{direction:rtl;text-align:left}
+@container (max-width:480px){
+  .d-tabs .d-tab:nth-last-child(n+5),.d-tabs .d-tab:nth-last-child(n+5)~.d-tab{flex:0 0 auto;padding:0 10px}
+  .d-tabs .d-tab:nth-last-child(n+5) .ic,.d-tabs .d-tab:nth-last-child(n+5)~.d-tab .ic{display:block}
+  .d-tabs .d-tab:nth-last-child(n+5):not([aria-selected=true]) .t,.d-tabs .d-tab:nth-last-child(n+5)~.d-tab:not([aria-selected=true]) .t{display:none}
+  .d-tabs .d-tab[aria-selected=true]{flex:1 1 auto}
+}
+
+/* ── v34 · pestañas de documento (editor de código y páginas web a pantalla completa) ── */
+.tabs-doc:empty{display:none}
+.tabs-doc{border-left:1px solid var(--ret);padding-left:4px;margin-left:2px}
+.tab.doc .ic{flex:none;color:var(--mute)}
+.tab.doc[aria-selected=true] .ic{color:var(--ambar)}
+.doc-sucio{width:7px;height:7px;border-radius:50%;background:var(--ambar);flex:none}
+body.ver-doc #tabs .tab[aria-selected=true]{background:none;border-color:transparent;box-shadow:none;color:var(--mute)}
+#docs{position:fixed;top:var(--barra);left:0;right:0;bottom:0;z-index:400;display:flex;flex-direction:column;background:var(--obs)}
+#docs[hidden]{display:none}
+.doc-barra{flex:none;display:flex;align-items:center;gap:8px;height:38px;padding:0 10px;border-bottom:1px solid var(--ret);background:var(--graf);min-width:0}
+.doc-ruta{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;direction:rtl;text-align:left;font:400 12px var(--f-mono);color:var(--mute)}
+.doc-leng{font:500 11.5px var(--f-mono);color:var(--mute);padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.05)}
+.doc-aviso{display:flex;align-items:center;gap:6px;font:500 12px var(--f-ui);color:var(--ambar)}
+.doc-url{flex:1;min-width:0;background:var(--obs);border:1px solid var(--ret);border-radius:6px;color:var(--hueso);padding:5px 10px;font:400 12.5px var(--f-mono)}
+.doc-url:focus-visible{border-color:var(--ambar);outline:none}
+.doc-lienzo{flex:1;min-height:0;position:relative}
+.doc-ed,.doc-web{position:absolute;inset:0;width:100%;height:100%;border:0}
+.doc-ed[hidden],.doc-web[hidden]{display:none}
+.doc-web{background:#fff}
+body.ver-doc #tabs .tab-ind{opacity:0}
+#tabs-doc .tab[aria-selected=true]{box-shadow:inset 0 2px 0 var(--ambar)}
+
+/* ── v34 · rutas de archivo clicables (chat, historial, informes) ── */
+.ruta-link{color:var(--ambar);cursor:pointer;text-decoration:underline dotted color-mix(in srgb,var(--ambar) 55%,transparent);text-underline-offset:3px;border-radius:3px}
+.ruta-link:hover{text-decoration-style:solid;background:rgba(229,154,56,.08)}
+.ruta-link:focus-visible{outline:1px solid var(--ambar);outline-offset:1px}
+#cambios li{display:flex;align-items:center}
+#cambios li>button:first-child{flex:1;min-width:0}
+.camb-abrir{flex:none;background:none;border:0;color:var(--mute);padding:4px 8px;border-radius:5px;cursor:pointer}
+.camb-abrir:hover{color:var(--ambar);background:rgba(229,154,56,.08)}
+
+/* ── v34 · diseño del editor según su tema (grafito por defecto): la barra y la pestaña activa se funden con la hoja ── */
+#docs{--doc-hoja:#1E2225;--doc-barra:#23282C;--doc-borde:#2F363A;background:var(--doc-hoja)}
+#docs[data-tema=obsidiana]{--doc-hoja:#0B0D0E;--doc-barra:#14181A;--doc-borde:var(--ret)}
+#docs[data-tema=claro]{--doc-hoja:#F6F5F2;--doc-barra:#1E2225;--doc-borde:#2F363A}
+#docs[data-tema=contraste]{--doc-hoja:#000;--doc-barra:#0B0D0E;--doc-borde:#6b6b6b}
+.doc-barra{background:var(--doc-barra);border-bottom-color:var(--doc-borde);height:40px;padding:0 12px;gap:10px}
+.doc-barra .btn{height:28px;border-radius:6px}
+#tabs-doc .tab[aria-selected=true]{background:#23282C;border-color:#2F363A}
+:root[data-tema-editor=obsidiana] #tabs-doc .tab[aria-selected=true]{background:var(--graf);border-color:var(--ret)}
+.tab.doc .nom{max-width:170px}
+.tab.doc .x{opacity:.55}.tab.doc:hover .x,.tab.doc[aria-selected=true] .x{opacity:1}
+.doc-web{background:#fff;color-scheme:light}
+/* Archivos que tocó una orden, dentro de su tarjeta del chat. */
+.ll-archivos{display:flex;flex-wrap:wrap;gap:4px 6px;flex-basis:100%;margin-top:6px}
+.ll-archivos .ruta-link{font:400 11.5px var(--f-mono);padding:2px 7px;border-radius:5px;background:rgba(229,154,56,.07);text-decoration:none}
+.ll-archivos .ruta-link:hover{background:rgba(229,154,56,.16)}
+.ll-mas{font:400 11.5px var(--f-mono);color:var(--mute);padding:2px 4px}
+.ll-tool.ruta-link{text-decoration:none;cursor:pointer}
+.ll-tool.ruta-link:hover{background:rgba(76,201,176,.12)}
+
+/* ── v35 · herramientas del editor ── */
+.doc-ed[hidden],.doc-md[hidden],.doc-term[hidden],.doc-ia[hidden]{display:none}
+.doc-lienzo.con-previa .doc-ed{width:50%}
+.doc-md{position:absolute;inset:0 0 0 50%;overflow:auto;padding:20px 28px;border-left:1px solid var(--doc-borde);background:var(--graf);color:var(--hueso)}
+.doc-md .md{max-width:72ch;font-size:15px;line-height:1.6}
+.doc-term{position:absolute;inset:0;padding:8px 4px 8px 12px;background:#1E2225}
+.doc-barra{overflow-x:auto;scrollbar-width:none}.doc-barra>*{flex:none}.doc-barra>.doc-ruta,.doc-barra>.doc-url{flex:1 1 120px}
+.doc-barra .btn[aria-pressed=true],.paleta .btn[aria-pressed=true]{border-color:var(--ambar);color:var(--ambar)}
+.doc-ia{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--doc-barra);border-bottom:1px solid var(--doc-borde)}
+.doc-ia-donde{font:500 12.5px var(--f-ui);color:var(--ambar);white-space:nowrap}
+.doc-ia input{flex:1;min-width:0;height:32px;padding:0 10px;font:400 14px var(--f-ui);color:var(--hueso);background:var(--obs);border:1px solid var(--doc-borde);border-radius:6px}
+.ed-autoria{color:#8A979C;font-style:italic}
+.paleta{position:fixed;z-index:600;top:54px;left:50%;transform:translateX(-50%);width:min(680px,calc(100vw - 24px));max-height:min(64vh,560px);display:flex;flex-direction:column;background:var(--graf);border:1px solid var(--ret);border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.paleta-cab{display:flex;gap:8px;padding:8px}
+.paleta-q{flex:1;min-width:0;height:34px;padding:0 10px;font:400 14px var(--f-ui);color:var(--hueso);background:var(--obs);border:1px solid var(--ret);border-radius:6px}
+.paleta-q:focus-visible,.doc-ia input:focus-visible{outline:1px solid var(--ambar);outline-offset:0}
+.paleta ul{list-style:none;margin:0;padding:0 8px;overflow:auto;min-height:0}
+.paleta li{display:flex;align-items:baseline;gap:12px;padding:6px 10px;border-radius:6px;cursor:pointer;font:400 13px var(--f-mono);color:var(--hueso)}
+.paleta li:hover{background:rgba(255,255,255,.04)}.paleta li[aria-selected=true]{background:rgba(229,154,56,.16)}
+.paleta .pt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:pre}
+.paleta .pd{flex:0 1 auto;max-width:55%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;direction:rtl;font-size:12px;color:var(--mute)}
+.paleta mark{background:none;color:var(--ambar)}
+.paleta-nota{margin:0;padding:8px 18px 10px;font:400 12px var(--f-ui);color:var(--mute)}
+.ll-arch{display:inline-flex;align-items:stretch}
+.ll-arch .ruta-link{border-radius:5px 0 0 5px}
+.ll-dif{font:500 12px var(--f-mono);min-width:26px;padding:2px 6px;border:0;border-left:1px solid var(--graf);border-radius:0 5px 5px 0;background:rgba(229,154,56,.07);color:var(--mute);cursor:pointer}
+.ll-dif:hover{background:rgba(229,154,56,.16);color:var(--ambar)}/* Muchas pestañas: los nombres no se parten; la tira de documentos se desplaza y el resto de la barra conserva su ancho. */
+.tab{white-space:nowrap}.tab.doc{flex:none}
+.tabs-doc{flex:0 1 auto;min-width:90px}
+#tabs:has(+.tabs-doc:not(:empty)){flex:none;max-width:38%}
+.tabbar .mini,.tabbar .conn,.tabbar .tb-btn,.tabbar .saldos,.tabbar .tb-tests,.tabbar .menu-wrap{flex:none;white-space:nowrap}
+/* Con un documento a la vista, el aviso baja: arriba taparía la barra, el buscador y las primeras líneas. */
+body.ver-doc #toast{top:auto;bottom:24px}
+.ll-ck{flex-wrap:wrap}.ll-bot{white-space:nowrap}
+.cfg-atajo.fijo kbd{font:500 12px var(--f-mono);text-align:center;color:var(--hueso);padding:5px 0;border:1px dashed var(--ret);border-radius:6px}

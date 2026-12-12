@@ -173,7 +173,7 @@ fn prefs_validar_atajos() {
 fn atajos_por_defecto_y_efectivos() {
     let d = atajos_por_defecto();
     let claves: Vec<&str> = d.keys().map(|s| s.as_str()).collect();
-    assert_eq!(claves, vec!["abajo", "cerrar", "cine", "der", "enviar", "izq", "nueva", "solo3d"]);
+    assert_eq!(claves, vec!["abajo", "buscar", "cerrar", "cine", "der", "enviar", "ia", "izq", "nueva", "ordenar", "rapido", "solo3d", "terminal"]);
     for (k, v) in &d {
         assert!(crate::rsvp::parse_atajo(v).is_ok(), "atajo por defecto {k}={v}");
     }
@@ -185,6 +185,14 @@ fn atajos_por_defecto_y_efectivos() {
     assert_eq!(e.get("izq").map(String::as_str), Some("Ctrl+Shift+I"));
     assert_eq!(e.get("abajo").map(String::as_str), Some("Ctrl+J"));
     assert_eq!(e.get("extra").map(String::as_str), Some("Ctrl+Shift+E"));
+
+    // Ya usabas la combinación de un atajo que llegó después: gana el tuyo y las preferencias siguen valiendo.
+    let mut p = Prefs::default();
+    p.atajos.insert("izq".into(), "ctrl+p".into());
+    p.rsvp.atajo = "Ctrl+Shift+F".into();
+    assert!(p.validar().is_ok());
+    let e = p.atajos_efectivos();
+    assert!(!e.contains_key("rapido") && !e.contains_key("buscar") && e.contains_key("terminal"));
 }
 
 #[test]

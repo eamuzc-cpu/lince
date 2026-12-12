@@ -170,9 +170,9 @@ try {
   await pag.waitForSelector('#arbol li[data-rel="leeme.md"] > .ver-prev', {state: 'attached'});
   await pag.evaluate(() => document.querySelector('#arbol li[data-rel="leeme.md"] > .ver-prev').click());
   await esperar(() => pag.evaluate(() => document.querySelector('#pv-otro .pv-md h1')?.textContent === 'Hola vista' && document.getElementById('pv-url').value === 'leeme.md'));
-  await pag.dblclick('#arbol li[data-rel="nota.txt"] > button');
+  await pag.evaluate(() => document.querySelector('#arbol li[data-rel="nota.txt"] > .ver-prev').click());
   await esperar(() => pag.evaluate(() => document.querySelector('#pv-otro pre.pv-txt')?.textContent.startsWith('línea uno')));
-  paso('Archivos: el botón 👁 y el doble clic abren la vista previa');
+  paso('Archivos: el botón 👁 abre la vista previa');
 
   // 9. Chip «Ver en vista previa» en la tarjeta tras un resultado con HTML cambiado
   await pag.evaluate(() => document.getElementById('pv-cerrar').click());

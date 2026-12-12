@@ -728,6 +728,10 @@ export async function abrirConfig(ctx) {
 
   S.apariencia = () => {
     const a = C.prefs.apariencia, v = num(a.velocidad_orbitas, 0, 3, 0.1), ar = chk('Auto-rotación de la cámara', a.auto_rotacion), est = num(a.densidad_estrellas, 0, 3, 0.1);
+    const gasto = chk('Mostrar el gasto de la pestaña (US$ y tokens) en la barra de arriba', a.mostrar_gasto);
+    const temaEd = sel(a.tema_editor ?? 'grafito', [['grafito', 'Grafito (gris, por defecto)'], ['obsidiana', 'Obsidiana (casi negro)'], ['claro', 'Claro'], ['contraste', 'Alto contraste']]);
+    temaEd.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, tema_editor: temaEd.value}));
+    gasto.i.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, mostrar_gasto: gasto.i.checked}));
     const et = chk('Mostrar etiquetas de estado en el mapa', a.mostrar_etiquetas), tam = num(a.tamano_fuente, 90, 130, 5);
     const mov = sel(a.movimiento, [['animado', 'Siempre animado'], ['sistema', 'Seguir a Windows'], ['reducido', 'Reducido']]);
     const winApagado = !!C.windows_reduce;
@@ -776,13 +780,15 @@ export async function abrirConfig(ctx) {
     const constelacion = () => ({constelacion_calidad: Number(cal.value), constelacion_max_nodos: Number(maxNodos.value), constelacion_auto: auto.i.checked, constelacion_girar: girar.i.checked,
       constelacion_guardar_notas: guardarNotas.i.checked, constelacion_carpeta_notas: carpetaNotas.value});
     const datos = () => ({velocidad_orbitas: Number(v.value), auto_rotacion: ar.i.checked, densidad_estrellas: Number(est.value), mostrar_etiquetas: et.i.checked,
-      tamano_fuente: Number(tam.value), movimiento: mov.value, ...constelacion()});
+      tamano_fuente: Number(tam.value), movimiento: mov.value, mostrar_gasto: gasto.i.checked, tema_editor: temaEd.value, ...constelacion()});
     // El PUT reemplaza Apariencia entera: se manda siempre el objeto completo. En el cambio
     // inmediato se parte de lo ya guardado para no arrastrar ediciones a medias de otros campos.
     for (const el of [cal, maxNodos, auto.i, girar.i, guardarNotas.i, carpetaNotas]) el.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, ...constelacion()}));
 
     return [h('h3', {class: 'cfg-apartado', text: 'Gráficos'}), niveles,
       h('div', {class: 'cfg-campo'}, h('label', {text: 'Ajuste fino de calidad'}), h('div', {class: 'cfg-rango'}, cal, calVal), h('small', {text: 'Se guarda al momento. «Máxima» sube aún más la nitidez.'})), auto.el, movEl,
+      h('h3', {class: 'cfg-apartado', text: 'Barra de arriba'}), gasto.el,
+      h('h3', {class: 'cfg-apartado', text: 'Editor de código'}), campo('Tema', temaEd, 'Colores de las pestañas de código. Se aplica al momento.'),
       h('h3', {class: 'cfg-apartado', text: 'Mapa'}),
       h('div', {class: 'cfg-fila'}, campo('Velocidad de las órbitas (0 = quietas, 1 = normal)', v), campo('Densidad de estrellas del fondo (0–3)', est, 'Se aplica al recargar la página.')), ar.el, et.el,
       campo('Tamaño de fuente de los cajones (%)', tam), h('h3', {class: 'cfg-apartado', text: 'Constelación'}),
@@ -795,32 +801,41 @@ export async function abrirConfig(ctx) {
   };
 
   S.atajos = () => {
-    const NOMBRES = {izq: 'Cajón izquierdo', abajo: 'Cajón inferior', der: 'Cajón derecho', solo3d: 'Solo 3D', nueva: 'Nueva sesión', cerrar: 'Cerrar pestaña', enviar: 'Enviar mensaje', cine: 'Modo cine'};
+    const GRUPOS_AT = [ // [id, nombre, por defecto]: los mismos de `atajos_por_defecto` (prefs.rs)
+      ['Ventana', [['izq', 'Cajón izquierdo', 'Ctrl+B'], ['abajo', 'Cajón inferior', 'Ctrl+J'], ['der', 'Cajón derecho', 'Ctrl+Alt+B'], ['solo3d', 'Solo 3D', 'Ctrl+.'], ['nueva', 'Nueva sesión', 'Ctrl+T'],
+        ['cerrar', 'Cerrar pestaña', 'Ctrl+W'], ['enviar', 'Enviar mensaje', 'Ctrl+Enter'], ['cine', 'Modo cine', 'Ctrl+Alt+C']]],
+      ['Editor y archivos', [['rapido', 'Abrir un archivo por su nombre', 'Ctrl+P'], ['buscar', 'Buscar en todo el proyecto', 'Ctrl+Shift+F'], ['terminal', 'Abrir una terminal', 'Ctrl+Ñ'],
+        ['ia', 'Pedir a la IA sobre lo seleccionado (en el código)', 'Ctrl+I'], ['ordenar', 'Ordenar el código (en el código)', 'Alt+Shift+F']]]];
+    const FIJOS = [['Guardar el archivo', 'Ctrl+S'], ['Buscar dentro del archivo', 'Ctrl+F'], ['Buscar y reemplazar en el archivo', 'Ctrl+H'], ['Todas las órdenes del editor', 'F1'], ['Expandir Emmet (HTML y CSS)', 'Tab'],
+      ['Cambiar de sesión', 'Ctrl+1…9'], ['Orientar al director en el turno en curso', 'Ctrl+Shift+Enter'], ['Órbitas · Archivos · Memoria · Historial · MCP · Agentes', 'Alt+1…6'], ['Volver a Órbitas', 'Esc']];
+    const NOMBRES = {...Object.fromEntries(GRUPOS_AT.flatMap(([, v]) => v)), rsvp: 'Lector RSVP'};
     const efectivos = {...C.atajos_efectivos}; const filas = h('div', {class: 'cfg-atajos'}), conf = h('div', {class: 'cfg-conf'});
     const rsvp = {atajo: C.prefs.rsvp.atajo};
     const RESERVADOS = ['Ctrl+Tab', 'Ctrl+Shift+Tab', 'Alt+F4', 'Ctrl+F4'];
     const revisar = () => {
       conf.replaceChildren(); const todos = [...Object.entries(efectivos), ['rsvp', rsvp.atajo]];
-      for (let i = 0; i < todos.length; i++) for (let j = i + 1; j < todos.length; j++) if (todos[i][1] === todos[j][1]) conf.append(h('p', {class: 'no', text: `«${todos[i][1]}» está en «${todos[i][0]}» y en «${todos[j][0]}».`}));
+      for (let i = 0; i < todos.length; i++) for (let j = i + 1; j < todos.length; j++) if (todos[i][1] === todos[j][1]) conf.append(h('p', {class: 'no', text: `«${todos[i][1]}» está en «${NOMBRES[todos[i][0]]}» y en «${NOMBRES[todos[j][0]]}».`}));
       for (const [id, c] of todos) {
         if (id !== 'rsvp' && RESERVADOS.includes(c)) conf.append(h('p', {class: 'av', text: `«${c}» (${NOMBRES[id]}) lo reserva el navegador: puede no funcionar en la ventana.`}));
-        if (/^Ctrl\+Alt\+[A-Z0-9]$/.test(c)) conf.append(h('p', {class: 'av', text: `«${c}» (${NOMBRES[id] ?? 'Lector RSVP'}) equivale a AltGr+tecla en teclado español: puede romper @, € o \\.`}));
+        if (/^Ctrl\+Alt\+[A-Z0-9]$/.test(c)) conf.append(h('p', {class: 'av', text: `«${c}» (${NOMBRES[id]}) equivale a AltGr+tecla en teclado español: puede romper @, € o \\.`}));
       }
     };
     const pintarFilas = () => {
       filas.replaceChildren();
-      const fila = (etq, id, valor, poner, defecto) => { const b = h('button', {type: 'button', class: 'btn peq kbd', text: valor});
+      const fila = (etq, id, valor, poner, defecto) => { const b = h('button', {type: 'button', class: 'btn peq kbd', text: valor ?? 'Sin asignar', 'aria-label': `Cambiar «${etq}»: ${valor ?? 'sin asignar'}`});
         b.addEventListener('click', async () => { b.textContent = 'Pulsa la combinación…'; const c = await capturarAtajo(); if (c) poner(c); pintarFilas(); });
         filas.append(h('div', {class: 'cfg-atajo'}, h('span', {text: etq}), b, btn('Restablecer', () => { poner(defecto); pintarFilas(); }, 'peq'))); };
-      const def = {izq: 'Ctrl+B', abajo: 'Ctrl+J', der: 'Ctrl+Alt+B', solo3d: 'Ctrl+.', nueva: 'Ctrl+T', cerrar: 'Ctrl+W', enviar: 'Ctrl+Enter', cine: 'Ctrl+Alt+C'};
-      for (const id of Object.keys(NOMBRES)) fila(NOMBRES[id], id, efectivos[id], c => { efectivos[id] = c; }, def[id]);
+      for (const [titulo, v] of GRUPOS_AT) { filas.append(h('h3', {class: 'cfg-apartado', text: titulo})); for (const [id, n, def] of v) fila(n, id, efectivos[id], c => { efectivos[id] = c; }, def); }
+      filas.append(h('h3', {class: 'cfg-apartado', text: 'En todo Windows'}));
       fila('Lector RSVP (global, funciona en cualquier app)', 'rsvp', rsvp.atajo, c => { rsvp.atajo = c; }, 'Ctrl+Alt+R');
       revisar();
     };
     pintarFilas();
-    return [h('p', {class: 'cfg-nota', text: 'Pulsa «cambiar» y luego la combinación. Un duplicado no se puede guardar; los avisos amarillos sí.'}), filas, conf,
-      h('p', {class: 'cfg-nota', text: 'Fijos: Alt+1 Órbitas · Alt+2 Archivos · Alt+3 Memoria · Alt+4 Historial · Alt+5 MCP · Esc vuelve a Órbitas.'}),
+    return [h('p', {class: 'cfg-nota', text: 'Haz clic en una combinación y pulsa la nueva. Un duplicado no se puede guardar; los avisos amarillos sí.'}), filas, conf,
+      h('h3', {class: 'cfg-apartado', text: 'Fijos (no se cambian)'}),
+      h('div', {class: 'cfg-atajos'}, ...FIJOS.map(([n, c]) => h('div', {class: 'cfg-atajo fijo'}, h('span', {text: n}), h('kbd', {text: c})))),
       botonesSeccion('atajos', async () => {
+        if (conf.querySelector('.no')) { avisar('Hay una combinación repetida: cámbiala antes de guardar.', true); return; }
         const r1 = await json('PUT', '/api/config/rsvp', {...C.prefs.rsvp, atajo: rsvp.atajo}), t1 = await leer(r1);
         if (!r1.ok) { avisar(typeof t1 === 'string' ? t1 : 'No se pudo guardar el atajo del lector', true); return; }
         await guardarSeccion('atajos', efectivos);

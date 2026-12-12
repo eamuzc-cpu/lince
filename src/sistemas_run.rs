@@ -963,10 +963,23 @@ fn reportar(est: &Estado, vivo: &Arc<Vivo>) {
         Fase::Espera => "entregó y espera tu aprobación (pestaña Agentes)".to_string(),
         Fase::Pausado => format!("quedó en pausa: {}", s.motivo),
         Fase::Error => format!("falló: {}", s.motivo),
+        // Ronda programada aprobada sola: antes no avisaba nada (la Voyager era la única pista).
+        Fase::Cumplido if s.auto_aprobar && s.entrega.is_some() => "trajo su informe (ronda programada): ábrelo en su Voyager o en «Informes»".to_string(),
         _ => return,
     };
     origen.bus.emitir(json!({"t": "chat", "de": "sistema", "texto": format!("El sistema «{}» {que}.", s.nombre)}));
+    if matches!(s.fase, Fase::Espera | Fase::Cumplido) && s.entrega.is_some() {
+        // B4: aviso de Windows y botón «Abrir» en la UI, para enterarte aunque Lince esté minimizado.
+        for ses in est.lista() {
+            ses.bus.emitir(json!({"t": "entrega_nueva", "id": s.id, "nombre": s.nombre, "pendiente": s.fase == Fase::Espera}));
+        }
+        // Sin ventana propia (--sin-ventana, pruebas) no hay aviso de Windows.
+        if crate::principal::enviar(crate::principal::Orden::Atencion) {
+            crate::avisos_win::toast("Lince", &format!("«{}» trajo un informe{}", s.nombre, if s.fase == Fase::Espera { " que espera tu aprobación" } else { "" }));
+        }
+    }
     let (tipo, titulo) = match s.fase {
+        Fase::Cumplido => ("termino", "Llegó un informe"),
         Fase::Listo => ("termino", "Un sistema respondió"),
         Fase::Error => ("fallo", "Un sistema falló"),
         // En pausa (por ejemplo, presupuesto agotado) también necesita al usuario, pero no es una entrega.
@@ -1215,6 +1228,54 @@ pub async fn entregas(State(est): State<Compartido>, Path(id): Path<String>) -> 
     v.truncate(50);
     let lista: Vec<Value> = v.into_iter().map(|(archivo, texto)| json!({"archivo": archivo, "texto": texto})).collect();
     Json(json!({"entregas": lista})).into_response()
+}
+
+/// B5: busca en todos los informes guardados. Todas las palabras deben aparecer (sin distinguir mayúsculas).
+/// Devuelve (sistema, archivo, extracto, texto), del más nuevo al más viejo, hasta 40.
+pub fn buscar_entregas(raiz: &std::path::Path, q: &str) -> Vec<(String, String, String, String)> {
+    let palabras: Vec<String> = q.split_whitespace().map(str::to_lowercase).collect();
+    if palabras.is_empty() {
+        return vec![];
+    }
+    let mut v = vec![];
+    for sis in std::fs::read_dir(raiz).into_iter().flatten().flatten() {
+        let id = sis.file_name().to_string_lossy().into_owned();
+        for e in std::fs::read_dir(sis.path()).into_iter().flatten().flatten() {
+            let archivo = e.file_name().to_string_lossy().into_owned();
+            if !archivo.ends_with(".md") {
+                continue;
+            }
+            let texto = std::fs::read_to_string(e.path()).unwrap_or_default();
+            let bajo = texto.to_lowercase();
+            if !palabras.iter().all(|p| bajo.contains(p.as_str())) {
+                continue;
+            }
+            // Extracto alrededor de la primera palabra, por caracteres (nunca corta un acento por la mitad).
+            let chars: Vec<char> = texto.chars().collect();
+            let pos = bajo.find(palabras[0].as_str()).map_or(0, |b| bajo[..b].chars().count());
+            let ini = pos.saturating_sub(60);
+            let fin = (pos + 140).min(chars.len());
+            let extracto = chars[ini..fin].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
+            v.push((id.clone(), archivo, extracto, texto));
+        }
+    }
+    v.sort_by(|a, b| b.1.cmp(&a.1));
+    v.truncate(40);
+    v
+}
+
+#[derive(serde::Deserialize)]
+pub struct Busqueda {
+    #[serde(default)]
+    q: String,
+}
+
+pub async fn buscar(State(est): State<Compartido>, axum::extract::Query(b): axum::extract::Query<Busqueda>) -> Response {
+    let raiz = est.orq.join("memoria").join("entregas");
+    let q = b.q.chars().take(200).collect::<String>();
+    let r = tokio::task::spawn_blocking(move || buscar_entregas(&raiz, &q)).await.unwrap_or_default();
+    let lista: Vec<Value> = r.into_iter().map(|(id, archivo, extracto, texto)| json!({"id": id, "archivo": archivo, "extracto": extracto, "texto": texto})).collect();
+    Json(json!({"resultados": lista})).into_response()
 }
 
 async fn decidir_con(est: &Estado, id: &str, aprobar: bool, deshacer: bool, historial: Option<&str>) -> Result<Vec<String>, String> {
@@ -1759,4 +1820,24 @@ pub async fn diff(State(est): State<Compartido>, Path(id): Path<String>) -> Resp
 
 pub async fn parar_todos(State(est): State<Compartido>) -> Json<Value> {
     Json(json!({"apagados": apagar_todos(&est)}))
+}
+
+#[cfg(test)]
+mod tests_busqueda {
+    #[test]
+    fn busca_en_todos_los_informes_con_todas_las_palabras() {
+        let raiz = std::env::temp_dir().join(format!("lince-busca-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        std::fs::create_dir_all(raiz.join("carrera")).unwrap();
+        std::fs::create_dir_all(raiz.join("anti")).unwrap();
+        std::fs::write(raiz.join("carrera").join("2026-12-01-1.md"), "Oferta SCADA en Santiago, sueldo 2.000 USD. Postular aquí.").unwrap();
+        std::fs::write(raiz.join("carrera").join("2026-12-08-2.md"), "Ingeniería de automatización: scada y PLC.").unwrap();
+        std::fs::write(raiz.join("anti").join("2026-12-05-3.md"), "Nada que ver.").unwrap();
+        let r = super::buscar_entregas(&raiz, "scada");
+        assert_eq!(r.iter().map(|x| x.1.as_str()).collect::<Vec<_>>(), ["2026-12-08-2.md", "2026-12-01-1.md"], "más nuevo primero");
+        assert_eq!(super::buscar_entregas(&raiz, "SCADA sueldo").len(), 1, "todas las palabras");
+        assert!(super::buscar_entregas(&raiz, "   ").is_empty());
+        assert!(super::buscar_entregas(&raiz, "automatización")[0].2.contains("automatización"), "extracto con acentos");
+        let _ = std::fs::remove_dir_all(&raiz);
+    }
 }

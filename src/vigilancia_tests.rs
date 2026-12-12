@@ -154,3 +154,11 @@ fn el_aviso_de_reversion_dice_los_archivos_la_copia_y_como_recuperar() {
     assert!(t.contains("refs/lince/revertido/s1/123") && t.contains("git -C") && t.contains("checkout"), "copia exacta y cómo recuperar: {t}");
     assert!(Revertido::default().is_empty() && !r.is_empty());
 }
+#[test]
+fn lo_que_toca_el_usuario_no_se_revierte_y_cubre_lo_de_adentro() {
+    let p = std::path::Path::new(r"C:\Proyecto-Marca-Test\Docs");
+    assert!(!es_del_usuario(&p.join("a.md")));
+    marcar_del_usuario(p);
+    assert!(es_del_usuario(&p.join("a.md")) && es_del_usuario(std::path::Path::new(r"c:/proyecto-marca-test/docs")));
+    assert!(!es_del_usuario(std::path::Path::new(r"C:\Proyecto-Marca-Test\Docs2\b.md")), "no confunde prefijos");
+}

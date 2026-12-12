@@ -122,9 +122,9 @@ pub struct Atajo {
     pub vk: u32,
 }
 
-const TECLAS: [(&str, u32); 14] = [
+const TECLAS: [(&str, u32); 15] = [
     ("Space", 0x20), ("Enter", 0x0D), ("Esc", 0x1B), ("Tab", 0x09), (".", 0xBE), (",", 0xBC), ("-", 0xBD),
-    ("Up", 0x26), ("Down", 0x28), ("Left", 0x25), ("Right", 0x27), ("Backspace", 0x08), ("Delete", 0x2E), ("Insert", 0x2D),
+    ("Up", 0x26), ("Down", 0x28), ("Left", 0x25), ("Right", 0x27), ("Backspace", 0x08), ("Delete", 0x2E), ("Insert", 0x2D), ("Ñ", 0xC0),
 ];
 
 fn vk_de(nombre: &str) -> Option<u32> {
@@ -145,6 +145,7 @@ fn vk_de(nombre: &str) -> Option<u32> {
         "period" => ".",
         "comma" => ",",
         "spacebar" | " " => "Space",
+        "ñ" => "Ñ",
         "arrowup" => "Up",
         "arrowdown" => "Down",
         "arrowleft" => "Left",

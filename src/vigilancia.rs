@@ -169,6 +169,29 @@ pub async fn despues(est: &Estado, ses: &Sesion, vigia: Vigia) -> Revertido {
     revertidas
 }
 
+/// Rutas que tocaste tú desde el explorador (crear, mover, renombrar, papelera): la vigilancia no las revierte aunque
+/// coincidan con una orden en curso. Se olvidan a las 2 h.
+fn del_usuario() -> &'static std::sync::Mutex<Vec<(String, std::time::Instant)>> {
+    static R: std::sync::OnceLock<std::sync::Mutex<Vec<(String, std::time::Instant)>>> = std::sync::OnceLock::new();
+    R.get_or_init(Default::default)
+}
+
+fn clave_ruta(p: &Path) -> String {
+    crate::fs::limpiar(p).to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+pub fn marcar_del_usuario(p: &Path) {
+    let mut v = del_usuario().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    v.retain(|(_, t)| t.elapsed().as_secs() < 7200);
+    v.push((clave_ruta(p), std::time::Instant::now()));
+}
+
+/// La ruta (o una carpeta que la contiene) la tocó el usuario hace poco.
+pub fn es_del_usuario(p: &Path) -> bool {
+    let k = clave_ruta(p);
+    del_usuario().lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|(r, t)| t.elapsed().as_secs() < 7200 && (k == *r || k.starts_with(&format!("{r}\\"))))
+}
+
 async fn revisar_foto(est: &Estado, ses: &Sesion, f: &Foto) -> Result<(Vec<String>, Option<String>), String> {
     let ahora = fotografiar(&f.carpeta, &est.temporales(), "tras la orden", f.completa).await?;
     let protegidas = est.protegidas();
@@ -180,7 +203,7 @@ async fn revisar_foto(est: &Estado, ses: &Sesion, f: &Foto) -> Result<(Vec<Strin
         .filter(|a| {
             let ruta = f.carpeta.join(&a.ruta);
             let fuera = f.permitida.as_ref().is_some_and(|p| !prohibida(&ruta, std::slice::from_ref(p)));
-            (f.todo || fuera || prohibida(&ruta, &protegidas)) && !propio(&ruta)
+            (f.todo || fuera || prohibida(&ruta, &protegidas)) && !propio(&ruta) && !es_del_usuario(&ruta)
         })
         .collect();
     if malos.is_empty() {

@@ -343,6 +343,58 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     return [d, ...(s.empeora ? [h('p', {class: 'ag-aviso', text: s.empeora})] : [])];
   }
 
+  /** Historial de entregas (aprobadas y archivadas), de la más nueva a la más vieja: clic → el disco, solo para leer. */
+  // El panel se repinta con cada evento: la lista se pide una vez por estado del sistema (una entrega nueva cambia fase o próxima).
+  const cacheEntregas = new Map();
+  function listaEntregas(s, antes = () => {}) {
+    const lista = h('div', {class: 'ag-historial'}, h('p', {class: 'cfg-nota', text: 'Leyendo…'}));
+    const clave = `${s.id}:${s.fase}:${s.proxima}`;
+    if (!cacheEntregas.has(clave)) { for (const k of cacheEntregas.keys()) if (k.startsWith(s.id + ':')) cacheEntregas.delete(k); cacheEntregas.set(clave, pedir('GET', `/api/sistemas/${s.id}/entregas`)); }
+    const promesa = cacheEntregas.get(clave);
+    promesa.catch(() => cacheEntregas.delete(clave));
+    promesa.then(({entregas}) => lista.replaceChildren(...(entregas.length ? entregas.map(x => {
+      const r = leerHistorial(x.texto);
+      return h('button', {class: 'btn peq ag-hist', type: 'button', text: `${r.cab.fecha ?? x.archivo} · ${r.cab.decision ?? ''}`,
+        onclick: () => { antes(); disco(null, {sistema: s.nombre, ...r}); }});
+    }) : [h('p', {class: 'cfg-nota', text: 'Todavía ninguna: al aprobar o archivar una entrega, queda aquí.'})]))).catch(x => lista.replaceChildren(h('p', {class: 'cfg-nota', text: x.message})));
+    return lista;
+  }
+
+  /** B5: buscar una palabra en todos los informes de todos los sistemas. Clic en un resultado: su disco. */
+  function buscarInformes() {
+    abrirModal('Buscar en los informes', (c, cerrar) => {
+      const q = h('input', {type: 'search', maxlength: '200', placeholder: 'Ej.: SCADA, Oscilar, sueldo', 'aria-label': 'Palabras a buscar'});
+      const res = h('div', {class: 'ag-historial ag-busca'});
+      const nombre = id => datos.sistemas.find(s => s.id === id)?.nombre ?? id;
+      let tm = 0, n = 0;
+      const buscar = async () => {
+        const mio = ++n, t = q.value.trim();
+        if (!t) { res.replaceChildren(); return; }
+        try {
+          const {resultados} = await pedir('GET', `/api/entregas/buscar?q=${encodeURIComponent(t)}`);
+          if (mio !== n) return; // llegó una búsqueda más nueva
+          res.replaceChildren(...(resultados.length ? resultados.map(x => {
+            const r = leerHistorial(x.texto);
+            return h('button', {class: 'btn peq ag-hist', type: 'button', onclick: () => { cerrar(); disco(null, {sistema: nombre(x.id), ...r}); }},
+              h('b', {text: `${nombre(x.id)} · ${r.cab.fecha ?? x.archivo}`}), h('span', {class: 'ag-busca-ext', text: x.extracto}));
+          }) : [h('p', {class: 'cfg-nota', text: 'Ningún informe tiene todas esas palabras.'})]));
+        } catch (e) { if (mio === n) res.replaceChildren(h('p', {class: 'cfg-nota', text: e.message})); }
+      };
+      q.addEventListener('input', () => { clearTimeout(tm); tm = setTimeout(buscar, 250); });
+      c.append(h('div', {class: 'cuerpo'}, q, res), h('footer', {}, h('button', {class: 'btn', type: 'button', text: 'Cerrar', onclick: cerrar})));
+      setTimeout(() => q.focus(), 0);
+    });
+  }
+
+  /** En la tarjeta: «Informes», plegado; la lista se pide al abrirlo (y se recuerda abierto). */
+  function informes(s) {
+    const d = h('details', {class: 'ag-contrato ag-informes'}, h('summary', {text: 'Informes (historial de entregas)'}));
+    const llenar = () => { if (d.open) d.append(listaEntregas(s)); else d.querySelector('.ag-historial')?.remove(); };
+    d.open = abiertos.has(`inf-${s.id}`); llenar();
+    d.addEventListener('toggle', () => { d.open ? abiertos.add(`inf-${s.id}`) : abiertos.delete(`inf-${s.id}`); llenar(); });
+    return d;
+  }
+
   function tarjeta(s) {
     const p = s.presupuesto ?? {turnos: 1, tokens: 1, minutos: 1}, min = Math.round(s.activo_ms / 60000);
     const gastado = Math.min(1, Math.max(s.turnos / p.turnos, s.tokens / p.tokens, s.activo_ms / (p.minutos * 60000)));
@@ -362,7 +414,9 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       title: abierta ? 'Minimizar' : 'Ver detalle', text: abierta ? '▾' : '▸', onclick: () => { desplegadas.set(s.id, !abierta); guardarDesplegadas(); pintar(); }});
     const cab = h('div', {class: 'ag-cab'}, plegar, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
       h('button', {class: 'ag-nom', type: 'button', text: s.nombre, title: 'Ver en el universo', onclick: () => elegir(s.id)}),
-      h('span', {class: 'ag-fase', text: FASES[s.fase] ?? s.fase}));
+      h('span', {class: 'ag-fase', text: FASES[s.fase] ?? s.fase}),
+      h('button', {class: 'ag-inf-btn', type: 'button', text: 'Informes', title: 'Informes', 'aria-label': `Informes de ${s.nombre}`,
+        onclick: () => { desplegadas.set(s.id, true); guardarDesplegadas(); abiertos.add(`inf-${s.id}`); pintar(); }}));
     if (!abierta) return h('li', {class: 'ag-sis ag-min', 'data-fase': s.fase, 'data-id': s.id}, cab);
     const li = h('li', {class: 'ag-sis', 'data-fase': s.fase, 'data-id': s.id, title: 'Arrástralo sobre un grupo para moverlo'},
       cab,
@@ -373,7 +427,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       h('p', {class: 'ag-equipo', text: `Director ${s.modelo}${s.equipo.length ? ' · ' + s.equipo.map(e => `${e.nombre} (${e.modelo}${e.escribe ? ', escribe' : ''})`).join(' · ') : ' · sin equipo todavía'}`}),
       barra, h('p', {class: 'ag-gasto', text: `${s.turnos}/${p.turnos} rondas · ${miles(s.tokens)}/${miles(p.tokens)} tokens · ${min}/${p.minutos} min`}),
       ...(Object.keys(s.ordenes_sub).length ? [h('p', {class: 'ag-gasto', text: `órdenes: ${Object.entries(s.ordenes_sub).map(([id, n]) => `${id} ${n}/${datos.max_ordenes}`).join(' · ')}`})] : []),
-      det, ...(s.importado ? importado(s) : []), ...(s.resumen?.length || s.versiones?.length ? versiones(s) : []), ...(s.bitacora.length ? [bitacora(s)] : []),
+      det, informes(s), ...(s.importado ? importado(s) : []), ...(s.resumen?.length || s.versiones?.length ? versiones(s) : []), ...(s.bitacora.length ? [bitacora(s)] : []),
       ...(['pausado', 'interrumpido', 'apagado', 'error'].includes(s.fase) && !topado(s) ? [nota(s)] : []),
       ...(CHEQUEO.includes(s.fase) ? [chequeo(s)] : []),
       h('div', {class: 'ag-botones'}, ...botones(s)));
@@ -415,7 +469,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       h('div', {class: 'ag-botones'}, ...(corriendo ? [boton('Apagar todos', async () => {
         try { await pedir('POST', '/api/sistemas/apagar'); } catch (e) { avisar(e.message); }
         cargar();
-      })] : []), boton('Grupo…', () => editarGrupo()), boton('Importar…', importar), boton('Nuevo', () => nuevo())));
+      })] : []), boton('Buscar…', buscarInformes), boton('Grupo…', () => editarGrupo()), boton('Importar…', importar), boton('Nuevo', () => nuevo(), 'pri')));
     const archivo = h('details', {class: 'ag-archivo'}, h('summary', {text: `Archivados (${archivados.length})`}), h('ul', {class: 'ag-lista'}, ...archivados.map(tarjeta)));
     archivo.open = abiertos.has('archivo');
     archivo.addEventListener('toggle', () => archivo.open ? abiertos.add('archivo') : abiertos.delete('archivo'));
@@ -430,10 +484,10 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       const miembros = vivos.filter(s => grupos.de[s.id] === g.id);
       const pt = h('span', {class: 'ag-grupo-pt', 'aria-hidden': 'true'}); pt.style.background = g.color;
       const sec = h('section', {class: 'ag-grupo', 'aria-label': `Grupo ${g.nombre}`, 'data-grupo': g.id},
-        h('div', {class: 'ag-grupo-cab'}, pt, h('b', {text: g.nombre}), h('span', {class: 'ag-fase', text: `${miembros.length} sistema(s)`}),
+        h('div', {class: 'ag-grupo-cab'}, pt, h('b', {text: g.nombre}), h('span', {class: 'ag-fase', text: `${miembros.length} ${miembros.length === 1 ? 'sistema' : 'sistemas'}`}),
           h('div', {class: 'ag-botones'}, boton('Editar', () => editarGrupo(g)), boton('Quitar', () => quitarGrupo(g)))),
         miembros.length ? tarjetas(miembros) : h('p', {class: 'ag-vacio', text: 'Sin sistemas: arrastra aquí la tarjeta de un sistema.'}));
-      sec.style.borderColor = g.color;
+      sec.style.setProperty('--g', g.color);
       return sec;
     });
     const sueltos = vivos.filter(s => !grupoDe(s));
@@ -606,6 +660,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     const s = hist ? null : datos.sistemas.find(x => x.id === id);
     if (!hist && !s) return;
     const e = s?.entrega ?? {resumen: '', archivos: [], evidencia: ''}, pendiente = s?.fase === 'espera';
+    if (s && !pendiente) localStorage.setItem(`lince.entregaVista.${s.id}`, String(s.proxima)); // la Voyager de una ronda aprobada sola se va (ver hijos.js)
     const titulo = hist ? `Entrega de «${hist.sistema}» · ${hist.cab.fecha ?? ''} · ${hist.cab.decision ?? ''}` : `Entrega de «${s.nombre}»`;
     abrirModal(titulo, (m, cerrar) => {
       m.classList.add('disco-modal');
@@ -658,12 +713,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       const c = s.contrato ?? {};
       const guardar = h('button', {class: 'btn pri', type: 'button', text: 'Cambiar modelo', disabled: ''});
       // Historial de entregas (aprobadas y archivadas), de la más nueva a la más vieja: clic → el disco, solo para leer.
-      const historial = h('div', {class: 'ag-historial'}, h('p', {class: 'cfg-nota', text: 'Leyendo…'}));
-      if (!sub) pedir('GET', `/api/sistemas/${s.id}/entregas`).then(({entregas}) => historial.replaceChildren(...(entregas.length ? entregas.map(x => {
-        const r = leerHistorial(x.texto);
-        return h('button', {class: 'btn peq ag-hist', type: 'button', text: `${r.cab.fecha ?? x.archivo} · ${r.cab.decision ?? ''}`,
-          onclick: () => { cerrar(); disco(null, {sistema: s.nombre, ...r}); }});
-      }) : [h('p', {class: 'cfg-nota', text: 'Todavía ninguna: al aprobar o archivar una entrega, queda aquí.'})]))).catch(x => historial.replaceChildren(h('p', {class: 'cfg-nota', text: x.message})));
+      const historial = sub ? null : listaEntregas(s, cerrar);
       modelo.addEventListener('change', () => { guardar.disabled = modelo.value === quien.modelo; });
       guardar.addEventListener('click', async () => {
         try {
@@ -681,7 +731,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         h('div', {class: 'cfg-campo'}, h('label', {for: 'ag-o-modelo', text: sub ? 'Modelo del subagente' : 'Modelo del director'}), modelo),
         ...(sub ? [] : [h('h4', {text: 'Entregas guardadas'}), historial]), aviso),
       h('footer', {},
-        ...(s.fase === 'espera' ? [h('button', {class: 'btn', type: 'button', text: 'Revisar entrega', onclick: () => { cerrar(); disco(s.id); }})] : []),
+        ...(s.fase === 'espera' || s.entrega ? [h('button', {class: 'btn', type: 'button', text: s.fase === 'espera' ? 'Revisar entrega' : 'Ver última entrega', onclick: () => { cerrar(); disco(s.id); }})] : []),
         h('button', {class: 'btn', type: 'button', text: 'Ir al sistema', onclick: () => { cerrar(); elegir(s.id); }}),
         h('button', {class: 'btn', type: 'button', text: 'Editar sistema…', onclick: () => { cerrar(); nuevo(s, true); }}),
         guardar));

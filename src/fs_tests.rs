@@ -185,3 +185,57 @@ fn la_carpeta_de_cuentas_no_se_lista_ni_se_lee() {
     assert!(crate::memclaude::ruta_permitida(&secreto, &[], &[base.join("memoria")]).is_none());
     let _ = std::fs::remove_dir_all(base);
 }
+#[test]
+fn explorador_crea_mueve_renombra_y_manda_a_la_papelera_solo_dentro() {
+    let base = temp_dir("explorador");
+    let fuera = temp_dir("explorador-fuera");
+    std::fs::create_dir_all(base.join("a")).unwrap();
+    let f = crear_en(&base, &base, "nota.md", false).unwrap();
+    assert!(f.is_file());
+    assert!(crear_en(&base, &base, "nota.md", false).is_err(), "no pisa lo que existe");
+    assert!(crear_en(&base, &base, "..\\x", true).is_err() && crear_en(&base, &fuera, "x", true).is_err(), "ni nombres raros ni fuera");
+    let movido = mover(&base, &f, &base.join("a"), None).unwrap();
+    assert!(movido.ends_with("a\\nota.md") || movido.ends_with("a/nota.md"));
+    let ren = mover(&base, &movido, &base.join("a"), Some("otra.md")).unwrap();
+    assert!(ren.is_file() && !movido.exists());
+    assert!(mover(&base, &base.join("a"), &base.join("a"), None).is_err(), "no dentro de sí misma");
+    assert!(mover(&base, &base, &base.join("a"), None).is_err(), "nunca la raíz");
+    assert!(mover(&base, &ren, &fuera, None).is_err(), "nunca fuera de la sesión");
+    assert!(a_papelera(&base, &base).is_err(), "nunca la raíz");
+    a_papelera(&base, &ren).unwrap();
+    assert!(!ren.exists());
+}
+
+#[test]
+fn copia_lo_soltado_dentro_sin_pisar_ni_salir() {
+    let raiz = std::env::temp_dir().join(format!("lince-copia-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&raiz);
+    let (base, fuera) = (raiz.join("ses"), raiz.join("fuera"));
+    std::fs::create_dir_all(base.join("docs")).unwrap();
+    std::fs::create_dir_all(fuera.join("carpeta").join("sub")).unwrap();
+    std::fs::write(fuera.join("a.txt"), "hola").unwrap();
+    std::fs::write(fuera.join("carpeta").join("sub").join("b.txt"), "b").unwrap();
+    let p = copiar_dentro(&base, &fuera.join("a.txt"), &base.join("docs")).unwrap();
+    assert_eq!(std::fs::read_to_string(p).unwrap(), "hola");
+    assert!(copiar_dentro(&base, &fuera.join("a.txt"), &base.join("docs")).is_err(), "no pisa");
+    copiar_dentro(&base, &fuera.join("carpeta"), &base).unwrap();
+    assert!(base.join("carpeta").join("sub").join("b.txt").is_file(), "carpetas con todo adentro");
+    assert!(copiar_dentro(&base, &fuera.join("a.txt"), &fuera).is_err(), "el destino debe estar en la sesión");
+    assert!(copiar_dentro(&base, &base, &base.join("docs")).is_err(), "no dentro de sí misma");
+    let _ = std::fs::remove_dir_all(&raiz);
+}
+
+#[test]
+fn el_editor_guarda_solo_archivos_que_existen_dentro_de_la_sesion() {
+    let base = temp_dir("editor");
+    let fuera = temp_dir("editor-fuera");
+    std::fs::write(base.join("app.py"), "print(1)\n").unwrap();
+    std::fs::write(fuera.join("x.py"), "no\n").unwrap();
+    guardar(&base, &base.join("app.py"), "print(2)\n").unwrap();
+    assert_eq!(std::fs::read_to_string(base.join("app.py")).unwrap(), "print(2)\n");
+    assert!(!base.join("app.py.lince-tmp").exists(), "no deja el temporal");
+    assert!(guardar(&base, &fuera.join("x.py"), "malo").is_err(), "nunca fuera de la sesión");
+    assert!(guardar(&base, &base.join("nuevo.py"), "x").is_err(), "no crea archivos: eso es «Nuevo archivo»");
+    assert!(guardar(&base, &base, "x").is_err(), "no pisa una carpeta");
+    assert_eq!(std::fs::read_to_string(fuera.join("x.py")).unwrap(), "no\n");
+}

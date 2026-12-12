@@ -95,6 +95,14 @@ pub async fn sesiones3d_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/sesiones3d.js"))
 }
 
+pub async fn monitor_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/monitor.js"))
+}
+
+pub async fn cuotas_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/cuotas.js"))
+}
+
 /// «Borrador gratis, revisión pro» de una pestaña: si está encendido, con qué modelo y cuánto lleva ahorrado.
 pub async fn borrador_estado(State(est): State<Compartido>, Path(id): Path<String>) -> Response {
     let Ok(s) = buscar(&est, &id) else { return StatusCode::NOT_FOUND.into_response() };
@@ -120,6 +128,14 @@ pub async fn borrador_fijar(State(est): State<Compartido>, Path(id): Path<String
 
 pub async fn agentes_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/agentes.js"))
+}
+
+pub async fn editor_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/editor.js"))
+}
+
+pub async fn ide_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/ide.js"))
 }
 
 pub async fn md_js() -> Response {
@@ -149,10 +165,29 @@ vendor! {
     "fonts/jetbrains-mono-latin-500-normal.woff2" => WOFF2,
     "fonts/space-grotesk-latin-500-normal.woff2" => WOFF2,
     "fonts/space-grotesk-latin-600-normal.woff2" => WOFF2,
+    // v35: formato, abreviaturas, revisión de Python y terminal del editor.
+    "prettier/standalone.mjs" => TIPO_JS,
+    "prettier/babel.mjs" => TIPO_JS,
+    "prettier/estree.mjs" => TIPO_JS,
+    "prettier/typescript.mjs" => TIPO_JS,
+    "prettier/postcss.mjs" => TIPO_JS,
+    "prettier/html.mjs" => TIPO_JS,
+    "prettier/markdown.mjs" => TIPO_JS,
+    "prettier/yaml.mjs" => TIPO_JS,
+    "emmet/emmet-monaco.esm.min.js" => TIPO_JS,
+    "ruff/ruff_wasm.js" => TIPO_JS,
+    "xterm/xterm.mjs" => TIPO_JS,
+    "xterm/addon-fit.mjs" => TIPO_JS,
+    "ruff/ruff_wasm_bg.wasm" => "application/wasm",
+    "xterm/xterm.css" => TIPO_CSS,
 }
 
+const TIPO_CSS: &str = "text/css; charset=utf-8";
+// Editor de código (Monaco, el de VS Code): ~115 archivos, la lista va aparte.
+include!("vendor_monaco.rs");
+
 pub async fn vendor_archivo(Path(ruta): Path<String>) -> Response {
-    match archivo_vendor(&ruta) {
+    match ruta.strip_prefix("monaco/vs/").map_or_else(|| archivo_vendor(&ruta), archivo_monaco) {
         Some((tipo, cuerpo)) => ([(header::CONTENT_TYPE, HeaderValue::from_static(tipo))], cuerpo).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
@@ -458,6 +493,52 @@ pub async fn archivo(State(est): State<Compartido>, Path(id): Path<String>, Quer
         Ok(Err(fs::ErrLectura::Binario)) => texto(StatusCode::UNSUPPORTED_MEDIA_TYPE, "archivo binario"),
         Ok(Err(fs::ErrLectura::Grande)) => texto(StatusCode::PAYLOAD_TOO_LARGE, "archivo de más de 500 KB"),
         _ => texto(StatusCode::FORBIDDEN, "archivo fuera de la sesión o inexistente"),
+    }
+}
+
+/// Explorador: crear, mover/renombrar o mandar a la papelera. `fs` valida que todo quede dentro de la carpeta de la sesión.
+#[derive(Deserialize)]
+pub struct OpArchivo {
+    accion: String,
+    #[serde(default)]
+    ruta: String,
+    #[serde(default)]
+    destino: String,
+    #[serde(default)]
+    nombre: Option<String>,
+    #[serde(default)]
+    contenido: Option<String>,
+}
+
+pub async fn archivos_op(State(est): State<Compartido>, Path(id): Path<String>, Json(o): Json<OpArchivo>) -> Response {
+    let Ok(s) = buscar(&est, &id) else { return StatusCode::NOT_FOUND.into_response() };
+    let base = s.carpeta.clone();
+    let r = tokio::task::spawn_blocking(move || {
+        let (ruta, destino, nombre) = (PathBuf::from(&o.ruta), PathBuf::from(&o.destino), o.nombre.as_deref().map(str::trim));
+        // Lo que haces tú no lo revierte la vigilancia de órdenes (origen ya validado o no, marcarlo no da permisos).
+        if let Some(r) = fs::ruta_dentro(&base, &ruta) {
+            crate::vigilancia::marcar_del_usuario(&r);
+        }
+        let marcar = |p: &PathBuf| crate::vigilancia::marcar_del_usuario(p);
+        match o.accion.as_str() {
+            "crear-archivo" | "crear-carpeta" => fs::crear_en(&base, &destino, nombre.unwrap_or_default(), o.accion == "crear-carpeta").inspect(marcar).map(|p| p.to_string_lossy().into_owned()),
+            "mover" => fs::mover(&base, &ruta, &destino, nombre).inspect(marcar).map(|p| p.to_string_lossy().into_owned()),
+            "renombrar" => {
+                let padre = fs::ruta_dentro(&base, &ruta).and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_default();
+                fs::mover(&base, &ruta, &padre, nombre).inspect(marcar).map(|p| p.to_string_lossy().into_owned())
+            }
+            "papelera" => fs::a_papelera(&base, &ruta).map(|()| String::new()),
+            "guardar" => fs::guardar(&base, &ruta, o.contenido.as_deref().unwrap_or_default()).map(|p| p.to_string_lossy().into_owned()),
+            // `ruta` es lo soltado desde Windows (fuera de la sesión por definición); el destino sí debe estar dentro.
+            "copiar" => fs::copiar_dentro(&base, &ruta, &destino).inspect(marcar).map(|p| p.to_string_lossy().into_owned()),
+            _ => Err("acción desconocida".into()),
+        }
+    })
+    .await;
+    match r {
+        Ok(Ok(ruta)) => Json(json!({"ruta": ruta})).into_response(),
+        Ok(Err(e)) => texto(StatusCode::BAD_REQUEST, e),
+        Err(_) => texto(StatusCode::INTERNAL_SERVER_ERROR, "falló la operación"),
     }
 }
 

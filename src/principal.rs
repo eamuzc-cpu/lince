@@ -41,6 +41,8 @@ pub enum Orden {
     Salir,
     /// Hay un guion pendiente de ejecutar en la UI (archivos arrastrados).
     Guion,
+    /// Llegó algo para ti (un informe): la barra de tareas parpadea si Lince no está al frente.
+    Atencion,
 }
 
 static PROXY: Mutex<Option<EventLoopProxy<Orden>>> = Mutex::new(None);
@@ -236,7 +238,8 @@ pub fn crear(est: &Compartido, url: &str) -> Result<Principal> {
         .with_drag_drop_handler(move |e| {
             let guion = match e {
                 DragDropEvent::Enter { paths, .. } if !paths.is_empty() => guion_soltar("entra", &[], false),
-                DragDropEvent::Drop { paths, .. } => guion_soltar("suelta", &paths, shift_pulsado()),
+                // B7: con la posición (píxeles físicos) la UI sabe si soltaste sobre el panel de archivos.
+                DragDropEvent::Drop { paths, position } => format!("window.__soltarEn=[{},{}];{}", position.0, position.1, guion_soltar("suelta", &paths, shift_pulsado())),
                 DragDropEvent::Leave => guion_soltar("sale", &[], false),
                 _ => return true,
             };
@@ -340,6 +343,12 @@ impl Principal {
                                         registro(&format!("no se pudo entregar el arrastre a la UI: {e}"));
                                     }
                                 }
+                            }
+                            Ok(())
+                        }
+                        Orden::Atencion => {
+                            if !ventana.is_focused() {
+                                ventana.request_user_attention(Some(tao::window::UserAttentionType::Informational));
                             }
                             Ok(())
                         }

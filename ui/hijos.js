@@ -10,6 +10,11 @@ const COLOR_HIJO = 0x7C4DFF, BRILLO_HIJO = 0xcbb8ff;
 const TENUE = new Set(['pausado', 'interrumpido', 'apagado', 'cumplido', 'rechazado']);
 const PALETA = ['#2CE6F5', '#4A8DFF', '#9AD17B', '#E0C36B', '#C89BE0', '#4CC9B0'];
 const DETALLE = 1600; // más lejos que esto, LOD: solo el núcleo con su nombre
+/* Entrega por ver: pendiente de tu decisión, o una ronda programada aprobada sola que no has abierto.
+   Cada ronda deja una `proxima` distinta, así que esa es su marca de «vista» (la guarda `disco` en agentes.js). */
+const CLAVE_VISTA = id => `lince.entregaVista.${id}`;
+const porVer = s => !!s && (s.fase === 'espera' ||
+  (s.fase === 'cumplido' && s.auto_aprobar && !!s.entrega && localStorage.getItem(CLAVE_VISTA(s.id)) !== String(s.proxima)));
 
 /**
  * @param ctx el mismo contexto de `crearSistemaSolar` más {scene, elegir(id), colorModelo(id), nombreModelo(id), verArchivados()}
@@ -183,7 +188,7 @@ export function crearHijos(ctx) {
       n.s = s; n.sale = null;
       pintarEstado(n, s);
       // Al arrancar una ronda, una orden de ida; al entregar (espera), la sonda Voyager con el informe.
-      if (faseAntes !== s.fase && n.enlace && (s.fase === 'corriendo' || s.fase === 'espera')) pulsoEnlace(s.id, s.fase === 'corriendo');
+      if (faseAntes !== s.fase && n.enlace && (s.fase === 'corriendo' || porVer(s))) pulsoEnlace(s.id, s.fase === 'corriendo');
     }
     // Eliminado: el sistema se apaga y desaparece.
     for (const [id, n] of hijos) if (!vistos.has(id) && n.sale === null) { if (reducir()) { destruir(n); hijos.delete(id); } else n.sale = M.t; }
@@ -235,10 +240,11 @@ export function crearHijos(ctx) {
     const o = orbitando.get(id); if (!o) return;
     o.toque.geometry.dispose(); o.m.traverse(x => x.material?.dispose()); o.m.removeFromParent(); orbitando.delete(id);
   }
-  /** Las sondas en órbita siguen a las entregas pendientes: aparece una por cada «espera», se va al decidirla. */
+  /** Las sondas en órbita siguen a las entregas por ver: una por cada «espera» (se va al decidirla) y una por cada
+      ronda programada que se aprobó sola y aún no abriste (se va al abrir su disco). */
   function sincronizarOrbitas() {
-    for (const id of [...orbitando.keys()]) if (hijos.get(id)?.s.fase !== 'espera') quitarDeOrbita(id);
-    for (const [id, n] of hijos) if (n.s.fase === 'espera' && n.sale === null && !orbitando.has(id) && !pulsos.some(p => p.orbita?.id === id)) ponerEnOrbita(id);
+    for (const id of [...orbitando.keys()]) if (!porVer(hijos.get(id)?.s)) quitarDeOrbita(id);
+    for (const [id, n] of hijos) if (porVer(n.s) && n.sale === null && !orbitando.has(id) && !pulsos.some(p => p.orbita?.id === id)) ponerEnOrbita(id);
   }
 
   /** `sistema_ev`: lo que pasa dentro (órdenes, resultados, estados y herramientas). */
@@ -307,7 +313,7 @@ export function crearHijos(ctx) {
       if (k < 1) continue;
       pulsos.splice(i, 1);
       // Llegó con una entrega aún pendiente: se queda en órbita (sigue el mismo ángulo, sin salto).
-      if (p.orbita && hijos.get(p.orbita.id)?.s.fase === 'espera') ponerEnOrbita(p.orbita.id, p.m, p.orbita.ang);
+      if (p.orbita && porVer(hijos.get(p.orbita.id)?.s)) ponerEnOrbita(p.orbita.id, p.m, p.orbita.ang);
       else { p.m.traverse(o => o.material?.dispose()); p.m.removeFromParent(); }
     }
     sincronizarOrbitas();

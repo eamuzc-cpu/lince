@@ -207,3 +207,10 @@ body.reducir *{animation:none!important}
 .chip-enc[aria-pressed=true]{border-color:var(--ambar);color:var(--ambar)}
 .chip-enc[data-e=aprobacion]{border-color:var(--cian)}
 .chip-enc[data-e=error]{border-color:var(--berm)}
+
+/* B6: informes en la ficha de un sistema */
+details.informe{border:1px solid #273033;border-radius:10px;margin:6px 0;background:#14181a}
+details.informe>summary{min-height:44px;display:flex;align-items:center;padding:0 14px;cursor:pointer;font:500 14px var(--f-ui, system-ui)}
+details.informe[open]>summary{border-bottom:1px solid #273033;color:#e59a38}
+details.informe .md{padding:10px 14px;overflow-wrap:anywhere}
+details.informe .md a{color:#e59a38}

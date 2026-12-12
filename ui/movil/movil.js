@@ -537,7 +537,7 @@ mic.addEventListener('contextmenu', e => e.preventDefault());
 /* ---------- navegación ---------- */
 const escena = crearEscena($('escena'), hojaAgente, tocarSistema);
 window.__escena = escena; // diagnóstico para las pruebas E2E
-const agentesUI = crearAgentes({h, leer, accion, toast, abrirHoja, repintarHoja: () => pintarHoja(), hoja, vibrar, recortar, contenedor: $('agentes-lista'), globo: $('globo-agentes'), pendientes: $('pendientes-pc'),
+const agentesUI = crearAgentes({h, md, leer, accion, toast, abrirHoja, repintarHoja: () => pintarHoja(), hoja, vibrar, recortar, contenedor: $('agentes-lista'), globo: $('globo-agentes'), pendientes: $('pendientes-pc'),
   alCambiar: l => { escena.sistemas(l); pintarBarraHijos(); }});
 
 /* Encuadre de la cámara: Principal, Todos o un sistema. Tocar el sistema ya encuadrado abre su ficha. Sin WebGL (2D) abre la ficha. */

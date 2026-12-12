@@ -136,6 +136,19 @@ export function crearAgentes(d) {
       campo.addEventListener('input', () => { borrador = campo.value; });
       out.push(h('h2', {text: 'Hablar con él'}), campo, h('button', {class: 'btn', type: 'button', text: ch.texto, onclick: () => ejecutar(s, {accion: ch.accion}, ch.campo)}));
     }
+    // B6: los informes guardados (lo más nuevo arriba); se despliegan con su texto completo y sus links.
+    if (s.informes?.length) {
+      out.push(h('h2', {text: 'Informes'}), ...s.informes.map(x => {
+        const m = /^---\n([\s\S]*?)\n---\n?/.exec(x.texto ?? ''), cab = {};
+        for (const l of (m?.[1] ?? '').split('\n')) { const i = l.indexOf(':'); if (i > 0) cab[l.slice(0, i).trim()] = l.slice(i + 1).trim(); }
+        const det = h('details', {class: 'informe'}, h('summary', {text: `${cab.fecha ?? x.archivo}${cab.decision ? ' · ' + cab.decision : ''}`}));
+        const llenar = () => { if (det.open && det.childElementCount === 1) det.append(d.md ? d.md(x.texto.slice(m?.[0].length ?? 0)) : h('p', {text: x.texto})); };
+        // La ficha se repinta con cada evento: el informe que estás leyendo sigue abierto.
+        det.open = informesAbiertos.has(x.archivo); llenar();
+        det.addEventListener('toggle', () => { det.open ? informesAbiertos.add(x.archivo) : informesAbiertos.delete(x.archivo); llenar(); });
+        return det;
+      }));
+    }
     out.push(h('h2', {text: 'Subagentes'}), s.equipo.length ? h('div', {}, ...s.equipo.map(x => h('div', {class: 'fila-lista'}, h('span', {}, x.nombre, h('small', {text: x.rol})), h('small', {text: x.detenido ? 'detenido' : ''}))))
       : h('p', {class: 'vacio', text: 'Trabaja solo.'}));
     out.push(h('h2', {text: 'Bitácora'}), s.bitacora?.length ? h('ol', {class: 'bitacora'}, ...s.bitacora.map(b => h('li', {text: b}))) : h('p', {class: 'vacio', text: 'Sin movimientos todavía.'}));
@@ -144,6 +157,7 @@ export function crearAgentes(d) {
   }
 
   let borrador = '';
+  const informesAbiertos = new Set();
   async function abrirFicha(id) {
     d.vibrar(); fichaId = id; ficha = null; confirmando = null; borrador = '';
     d.abrirHoja(lista.find(x => x.id === id)?.nombre ?? 'Sistema', contenidoFicha, true);

@@ -8,6 +8,7 @@ mod api;
 mod apicfg;
 mod apimovil;
 mod apiconst;
+mod avisos_win;
 mod apinotas;
 mod constelacion;
 mod constelacion_graphify;
@@ -65,9 +66,11 @@ mod sistema;
 mod sistemas;
 mod sistemas_run;
 mod editar_sistema;
+mod ide;
 mod importados;
 mod importar;
 mod tailscale;
+mod terminal;
 mod tocados;
 mod tomlcfg;
 mod ventana;
@@ -491,6 +494,10 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/agentes.js", get(api::agentes_js))
         .route("/hijos.js", get(api::hijos_js))
         .route("/sesiones3d.js", get(api::sesiones3d_js))
+        .route("/monitor.js", get(api::monitor_js))
+        .route("/editor.js", get(api::editor_js))
+        .route("/ide.js", get(api::ide_js))
+        .route("/cuotas.js", get(api::cuotas_js))
         .route("/asteroides.js", get(api::asteroides_js))
         .route("/sonda.js", get(api::sonda_js))
         .route("/visuales.js", get(api::visuales_js))
@@ -511,6 +518,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/sistemas/{id}/chequeo", get(chequeo::ruta))
         .route("/api/sistemas/{id}/diff", get(sistemas_run::diff))
         .route("/api/sistemas/{id}/entregas", get(sistemas_run::entregas))
+        .route("/api/entregas/buscar", get(sistemas_run::buscar))
         .route("/api/sistemas/{id}/plan-revertir", get(sistemas_run::plan_revertir))
         .route("/api/sistemas/{id}/{accion}", post(sistemas_run::accion))
         .route("/api/sesiones", get(api::sesiones_lista).post(api::sesion_crear))
@@ -542,10 +550,17 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/movil/tailscale/login", post(apimovil::tailscale_login))
         .route("/api/sesiones/{id}/memoria", get(api::memoria))
         .route("/api/sesiones/{id}/memoria/archivo", get(api::memoria_archivo))
-        .route("/api/sesiones/{id}/archivos", get(api::archivos))
+        .route("/api/sesiones/{id}/archivos", get(api::archivos).post(api::archivos_op))
         .route("/api/sesiones/{id}/archivo", get(api::archivo))
         .route("/api/sesiones/{id}/cambios", get(api::cambios))
         .route("/api/sesiones/{id}/diff", get(api::diff))
+        .route("/api/sesiones/{id}/ide/archivos", get(ide::archivos))
+        .route("/api/sesiones/{id}/ide/localizar", get(ide::localizar))
+        .route("/api/ide/externo", get(ide::externo))
+        .route("/api/sesiones/{id}/ide/buscar", get(ide::buscar))
+        .route("/api/sesiones/{id}/ide/version", get(ide::version))
+        .route("/api/sesiones/{id}/ide/culpa", get(ide::culpa))
+        .route("/api/sesiones/{id}/ide/terminal", get(ide::terminal))
         .route("/api/sesiones/{id}/director-olvidar", post(apicfg::olvidar_director))
         .route("/api/sesiones/{id}/borrador", get(api::borrador_estado).put(api::borrador_fijar))
         .route("/api/sesiones/{id}/duelo", get(duelo::modelos).post(duelo::competir))

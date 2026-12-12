@@ -125,6 +125,140 @@ pub fn leer_texto(base: &Path, ruta: &Path, max: u64) -> Result<String, ErrLectu
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+// ---------- operaciones del explorador (clic derecho y arrastrar): siempre dentro de la carpeta de la sesión ----------
+
+/// Crea un archivo vacío o una carpeta `nombre` dentro de `dir` (que debe estar dentro de `base`).
+pub fn crear_en(base: &Path, dir: &Path, nombre: &str, carpeta: bool) -> Result<PathBuf, String> {
+    if !nombre_carpeta_valido(nombre) {
+        return Err("nombre no válido: sin \\ / : * ? \" < > |, sin .. y sin nombres reservados".into());
+    }
+    let dir = ruta_dentro(base, dir).filter(|d| d.is_dir()).ok_or("carpeta fuera de la sesión o inexistente")?;
+    let destino = dir.join(nombre);
+    if destino.exists() {
+        return Err("ya existe algo con ese nombre".into());
+    }
+    if carpeta { std::fs::create_dir(&destino) } else { std::fs::File::create_new(&destino).map(drop) }.map_err(|e| format!("no se pudo crear: {e}"))?;
+    Ok(destino)
+}
+
+/// Editor: reemplaza el contenido de un archivo de texto que ya existe dentro de la sesión. Escribe a un temporal al lado y lo renombra,
+/// así un corte a mitad nunca deja el archivo a medias.
+pub fn guardar(base: &Path, ruta: &Path, contenido: &str) -> Result<PathBuf, String> {
+    let real = ruta_dentro(base, ruta).filter(|p| p.is_file()).ok_or("archivo fuera de la sesión o inexistente")?;
+    let tmp = real.with_extension(format!("{}.lince-tmp", real.extension().and_then(|e| e.to_str()).unwrap_or("")));
+    std::fs::write(&tmp, contenido).map_err(|e| format!("no se pudo guardar: {e}"))?;
+    std::fs::rename(&tmp, &real).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("no se pudo guardar: {e}")
+    })?;
+    Ok(real)
+}
+
+/// Mueve `origen` a la carpeta `destino` (arrastrar) y/o le cambia el nombre (renombrar). Nunca la raíz, nunca dentro de sí misma,
+/// nunca encima de algo que ya existe.
+pub fn mover(base: &Path, origen: &Path, destino: &Path, nombre: Option<&str>) -> Result<PathBuf, String> {
+    let raiz = ruta_dentro(base, base).ok_or("la carpeta de la sesión no existe")?;
+    let origen = ruta_dentro(base, origen).filter(|o| *o != raiz).ok_or("origen fuera de la sesión o inexistente")?;
+    let dir = ruta_dentro(base, destino).filter(|d| d.is_dir()).ok_or("destino fuera de la sesión o inexistente")?;
+    if dir.starts_with(&origen) {
+        return Err("no se puede mover una carpeta dentro de sí misma".into());
+    }
+    let nombre = nombre.map(str::to_string).or_else(|| origen.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+    if !nombre_carpeta_valido(&nombre) {
+        return Err("nombre no válido: sin \\ / : * ? \" < > |, sin .. y sin nombres reservados".into());
+    }
+    let final_ = dir.join(&nombre);
+    if final_ == origen {
+        return Ok(final_);
+    }
+    // En Windows «a.txt» → «A.txt» es el mismo archivo: se permite solo ese caso.
+    if final_.exists() && !final_.to_string_lossy().eq_ignore_ascii_case(&origen.to_string_lossy()) {
+        return Err("ya existe algo con ese nombre en el destino".into());
+    }
+    std::fs::rename(&origen, &final_).map_err(|e| format!("no se pudo mover: {e}"))?;
+    Ok(final_)
+}
+
+/// Manda `ruta` a la Papelera de reciclaje (se puede recuperar). Nunca la raíz de la sesión.
+/// B7: copia un archivo o carpeta soltado desde el Explorador de Windows dentro de la sesión. Nunca encima de algo que
+/// existe, nunca desde la carpeta protegida, sin seguir enlaces y con tope de archivos (una carpeta enorme no cuelga Lince).
+pub fn copiar_dentro(base: &Path, origen: &Path, destino: &Path) -> Result<PathBuf, String> {
+    const TOPE: usize = 5000;
+    let canon = std::fs::canonicalize(origen).map_err(|_| "no existe lo que soltaste")?;
+    if es_protegida(&canon) {
+        return Err("esa carpeta está protegida".into());
+    }
+    // Sin el prefijo \\?\ de canonicalize: si no, «dentro de sí misma» no se detecta y la copia no termina nunca.
+    let origen = limpiar(&canon);
+    let dir = ruta_dentro(base, destino).filter(|d| d.is_dir()).ok_or("destino fuera de la sesión o inexistente")?;
+    if dir.starts_with(&origen) {
+        return Err("no se puede copiar una carpeta dentro de sí misma".into());
+    }
+    let nombre = origen.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !nombre_carpeta_valido(&nombre) {
+        return Err("nombre no válido".into());
+    }
+    let final_ = dir.join(&nombre);
+    if final_.exists() {
+        return Err(format!("ya existe «{nombre}» en esa carpeta"));
+    }
+    let mut n = 0usize;
+    fn copiar(de: &Path, a: &Path, n: &mut usize, hondo: usize) -> Result<(), String> {
+        *n += 1;
+        if *n > TOPE {
+            return Err(format!("más de {TOPE} archivos: cópialo con el Explorador"));
+        }
+        if hondo > 64 {
+            return Err("carpetas demasiado anidadas: cópialo con el Explorador".into());
+        }
+        let m = std::fs::symlink_metadata(de).map_err(|e| e.to_string())?;
+        if m.file_type().is_symlink() {
+            return Ok(());
+        }
+        if m.is_dir() {
+            std::fs::create_dir(a).map_err(|e| format!("no se pudo crear {}: {e}", a.display()))?;
+            for e in std::fs::read_dir(de).map_err(|e| e.to_string())?.flatten() {
+                copiar(&e.path(), &a.join(e.file_name()), n, hondo + 1)?;
+            }
+            Ok(())
+        } else {
+            std::fs::copy(de, a).map(drop).map_err(|e| format!("no se pudo copiar {}: {e}", de.display()))
+        }
+    }
+    if let Err(e) = copiar(&origen, &final_, &mut n, 0) {
+        // A medias no sirve: se deshace lo copiado (está dentro de la sesión y lo creamos nosotros).
+        let _ = if final_.is_dir() { std::fs::remove_dir_all(&final_) } else { std::fs::remove_file(&final_) };
+        return Err(e);
+    }
+    Ok(final_)
+}
+
+pub fn a_papelera(base: &Path, ruta: &Path) -> Result<(), String> {
+    let raiz = ruta_dentro(base, base).ok_or("la carpeta de la sesión no existe")?;
+    let real = ruta_dentro(base, ruta).filter(|r| *r != raiz).ok_or("fuera de la sesión o inexistente")?;
+    papelera_os(&real)
+}
+
+#[cfg(windows)]
+fn papelera_os(p: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW};
+    // Doble cero al final: SHFileOperation recibe una lista de rutas.
+    let ancha: Vec<u16> = p.as_os_str().encode_wide().chain([0, 0]).collect();
+    let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+    op.wFunc = FO_DELETE;
+    op.pFrom = ancha.as_ptr();
+    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16;
+    // SAFETY: `op` apunta a `ancha`, que vive hasta el final de la llamada.
+    let r = unsafe { SHFileOperationW(&mut op) };
+    if r == 0 && op.fAnyOperationsAborted == 0 { Ok(()) } else { Err(format!("no se pudo mandar a la papelera (código {r})")) }
+}
+
+#[cfg(not(windows))]
+fn papelera_os(p: &Path) -> Result<(), String> {
+    if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }.map_err(|e| format!("no se pudo borrar: {e}"))
+}
+
 /// Crea `padre/nombre` (README.md vacío y, opcional, `git init`). Devuelve la ruta creada.
 pub fn crear_proyecto(padre: &Path, nombre: &str, readme: bool) -> Result<PathBuf, String> {
     if !nombre_carpeta_valido(nombre) {

@@ -90,6 +90,10 @@ fn servidor(puerto: u16, remoto: Arc<Remoto>) -> Router {
         .route("/api/sesiones/{id}/duelo/{duelo}/aplicar", any(ok))
         .route("/api/sistemas/{id}/{accion}", any(ok))
         .route("/api/fs/crear", any(ok))
+        .route("/api/sesiones/{id}/ide/terminal", any(ok))
+        .route("/api/ide/externo", any(ok))
+        .route("/api/sesiones/{id}/ide/buscar", any(ok))
+        .route("/api/sesiones/{id}/ide/version", any(ok))
         .route("/api/movil/estado", any(ok))
         .route("/api/movil/yo", any(ok))
         .route("/api/movil/ajustes", any(ok))
@@ -347,6 +351,11 @@ async fn cada_ruta_bloqueada_responde_403() {
         (Method::POST, "/api/constelacion/enlazar", "/api/constelacion/enlazar"),
         (Method::POST, "/api/constelacion/obsidian", "/api/constelacion/obsidian"),
         (Method::POST, "/api/fs/crear", "/api/fs/crear"),
+        // v35: la terminal y las herramientas del editor son solo del PC
+        (Method::GET, "/api/sesiones/{id}/ide/terminal", "/api/sesiones/s1/ide/terminal?cols=80&filas=24"),
+        (Method::GET, "/api/ide/externo", "/api/ide/externo?ruta=C:/x.txt"),
+        (Method::GET, "/api/sesiones/{id}/ide/buscar", "/api/sesiones/s1/ide/buscar?q=clave"),
+        (Method::GET, "/api/sesiones/{id}/ide/version", "/api/sesiones/s1/ide/version?ruta=a"),
         (Method::POST, "/api/sesiones/{id}/dev/iniciar", "/api/sesiones/s1/dev/iniciar"),
         (Method::POST, "/api/sesiones/{id}/dev/reiniciar", "/api/sesiones/s1/dev/reiniciar"),
         // v15: las llaves de API (ver, cambiar, borrar, probar) son solo del PC

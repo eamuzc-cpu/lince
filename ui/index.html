@@ -55,14 +55,13 @@ body.reducir #carga{transition:none}
 <header class="tabbar" id="tabbar">
   <div class="logo"><img src="/assets/logo.svg" alt="" width="18" height="18" draggable="false">LINCE</div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Sesiones"></div>
+  <div class="tabs tabs-doc" id="tabs-doc" role="tablist" aria-label="Documentos abiertos"></div>
   <button type="button" class="tb-btn" id="nueva" aria-label="Nueva sesión (Ctrl+T)" title="Nueva sesión (Ctrl+T)">+</button>
+  <button type="button" class="tb-btn" id="ide-buscar" aria-label="Buscar en el proyecto (Ctrl+Mayús+F)" title="Buscar en el proyecto (Ctrl+Mayús+F) · Abrir archivo: Ctrl+P"></button>
+  <button type="button" class="tb-btn" id="ide-term" aria-label="Abrir una terminal (Ctrl+Ñ)" title="Abrir una terminal (Ctrl+Ñ)"></button>
   <span class="relleno"></span>
   <button type="button" class="chip-gasto" id="chip-gasto" title="Gasto de esta pestaña · clic para fijar un presupuesto" aria-label="Gasto de la pestaña y presupuesto">US$ 0</button>
   <button type="button" class="btn peq tb-tests" id="btn-tests" title="Correr los tests de la carpeta de esta sesión">▶ Tests</button>
-  <div class="menu-wrap" id="ts-wrap">
-    <button type="button" class="chip-ts" id="chip-ts" data-e="gris" aria-haspopup="menu" aria-expanded="false" aria-label="Tailscale y acceso móvil" title="Tailscale y acceso móvil" hidden><i aria-hidden="true"></i><span id="chip-ts-t">apagado</span></button>
-    <div class="menu" id="menu-ts" role="menu" hidden></div>
-  </div>
   <div class="menu-wrap" id="dir-wrap">
     <button type="button" class="chip-dir" id="chip-dir" aria-haspopup="menu" aria-expanded="false" aria-label="Modelo del Director" title="Cambiar Director (global o solo en esta pestaña)">
       <i class="dir-pt" id="dir-pt" aria-hidden="true"></i>
@@ -80,7 +79,10 @@ body.reducir #carga{transition:none}
   </div>
   <button type="button" class="mini" id="mini-sis" aria-label="Sistema: abrir el monitor" title="Monitor del sistema"><span id="mini-txt">CPU –% · RAM –%</span><canvas id="mini-cv" width="80" height="16" aria-hidden="true"></canvas></button>
   <div class="saldos" id="saldos" role="group" aria-label="Cuotas de IA"><i class="esq esq-circ" aria-hidden="true"></i><i class="esq esq-circ" aria-hidden="true"></i><i class="esq esq-circ" aria-hidden="true"></i></div>
-  <span class="conn" id="conn"><i></i><span id="conn-t">conectando</span></span>
+  <div class="menu-wrap" id="ts-wrap">
+    <button type="button" class="conn" id="conn" data-e="gris" aria-haspopup="menu" aria-expanded="false" aria-label="Conexión y acceso móvil" title="Conexión con Lince · clic: Tailscale y acceso móvil"><i aria-hidden="true"></i><span id="conn-t">conectando</span><span class="conn-ts" id="chip-ts-t" hidden></span></button>
+    <div class="menu" id="menu-ts" role="menu" hidden></div>
+  </div>
   <button type="button" class="tb-btn" id="btn-config" aria-label="Configuración" title="Configuración">⚙</button>
   <div class="tb-desp" id="desp-paneles">
   <button type="button" class="tb-btn tb-desp-btn" aria-expanded="false" aria-controls="desp-paneles-items" aria-label="Paneles: mostrar u ocultar los cajones" title="Paneles (izquierdo Ctrl+B · abajo Ctrl+J · derecho Ctrl+Alt+B)">
@@ -245,6 +247,7 @@ body.reducir #carga{transition:none}
         <option value="escritorio">Escritorio</option><option value="tablet" title="820×1180">Tablet</option><option value="celular" title="390×844">Celular</option>
       </select>
       <button type="button" class="tb-btn" id="pv-rot" aria-label="Girar el dispositivo" title="Girar (vertical / horizontal)">⟲</button>
+      <button type="button" class="tb-btn" id="pv-pestana" aria-label="Abrir en una pestaña a pantalla completa" title="Abrir en una pestaña a pantalla completa">⤢</button>
       <button type="button" class="btn peq" id="pv-ext" title="Abrir en una pestaña del navegador, a tamaño completo">Pestaña completa</button>
       <button type="button" class="tb-btn" id="pv-cerrar" aria-label="Cerrar el archivo" title="Cerrar el archivo y volver al dev server" hidden>×</button>
     </div>

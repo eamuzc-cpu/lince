@@ -74,6 +74,18 @@ pub async fn ficha(State(est): State<Compartido>, Path(id): Path<String>) -> Res
         }
         j["entrega"] = json!({"resumen": limpio(&e.resumen, 1500), "archivos": archivos, "evidencia": limpio(&e.evidencia, 600), "con_evidencia": !e.evidencia.is_empty()});
     }
+    // B6: los informes guardados, como en el PC (dentro de la ficha: no abre una ruta remota nueva). Los 15 más nuevos.
+    let mut informes: Vec<(String, String)> = std::fs::read_dir(est.orq.join("memoria").join("entregas").join(&s.id))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.ends_with(".md").then(|| (n, std::fs::read_to_string(e.path()).unwrap_or_default()))
+        })
+        .collect();
+    informes.sort_by(|a, b| b.0.cmp(&a.0));
+    j["informes"] = json!(informes.into_iter().take(15).map(|(archivo, texto)| json!({"archivo": archivo, "texto": limpio(&texto, 12000)})).collect::<Vec<_>>());
     Json(j).into_response()
 }
 

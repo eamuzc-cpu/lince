@@ -49,6 +49,10 @@ pub struct Apariencia {
     pub constelacion_guardar_notas: bool,
     /// Carpeta, relativa a la bóveda, donde Lince deja y amplía sus notas (`_lince`).
     pub constelacion_carpeta_notas: String,
+    /// Chip «US$ · tokens» de la pestaña en la barra de arriba (apagado por defecto).
+    pub mostrar_gasto: bool,
+    /// Tema del editor de código: «grafito» (por defecto), «obsidiana», «claro» o «contraste».
+    pub tema_editor: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -162,6 +166,8 @@ impl Default for Apariencia {
             constelacion_girar: true,
             constelacion_guardar_notas: false,
             constelacion_carpeta_notas: "_lince".into(),
+            mostrar_gasto: false,
+            tema_editor: "grafito".into(),
         }
     }
 }
@@ -189,10 +195,24 @@ impl Default for Sistema {
 
 /// Atajos de la UI (id -> combinación). El de RSVP vive en `rsvp.atajo`.
 pub fn atajos_por_defecto() -> BTreeMap<String, String> {
-    [("izq", "Ctrl+B"), ("abajo", "Ctrl+J"), ("der", "Ctrl+Alt+B"), ("solo3d", "Ctrl+."), ("nueva", "Ctrl+T"), ("cerrar", "Ctrl+W"), ("enviar", "Ctrl+Enter"), ("cine", "Ctrl+Alt+C")]
-        .into_iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
-        .collect()
+    [
+        ("izq", "Ctrl+B"),
+        ("abajo", "Ctrl+J"),
+        ("der", "Ctrl+Alt+B"),
+        ("solo3d", "Ctrl+."),
+        ("nueva", "Ctrl+T"),
+        ("cerrar", "Ctrl+W"),
+        ("enviar", "Ctrl+Enter"),
+        ("cine", "Ctrl+Alt+C"),
+        ("rapido", "Ctrl+P"),
+        ("buscar", "Ctrl+Shift+F"),
+        ("terminal", "Ctrl+Ñ"),
+        ("ia", "Ctrl+I"),
+        ("ordenar", "Alt+Shift+F"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 pub fn color_valido(c: &str) -> bool {
@@ -284,6 +304,9 @@ impl Prefs {
         finito("velocidad_orbitas", self.apariencia.velocidad_orbitas, 0.0, 3.0)?;
         finito("densidad_estrellas", self.apariencia.densidad_estrellas, 0.0, 3.0)?;
         rango("tamano_fuente", self.apariencia.tamano_fuente, 90, 130)?;
+        if !matches!(self.apariencia.tema_editor.as_str(), "grafito" | "obsidiana" | "claro" | "contraste") {
+            return Err("tema_editor: debe ser «grafito», «obsidiana», «claro» o «contraste»".into());
+        }
         if !matches!(self.apariencia.movimiento.as_str(), "sistema" | "animado" | "reducido") {
             return Err("movimiento: debe ser «sistema», «animado» o «reducido»".into());
         }
@@ -311,9 +334,12 @@ impl Prefs {
         Ok(())
     }
 
-    /// Atajos guardados completados con los de por defecto.
+    /// Atajos guardados completados con los de por defecto. Uno por defecto que choca con uno tuyo queda sin asignar:
+    /// si contara como duplicado, al sumar un atajo nuevo a Lince se perderían todas tus preferencias.
     pub fn atajos_efectivos(&self) -> BTreeMap<String, String> {
+        let tuyos: Vec<String> = self.atajos.values().chain([&self.rsvp.atajo]).filter_map(|v| normalizar_atajo(v).ok()).collect();
         let mut m = atajos_por_defecto();
+        m.retain(|k, v| self.atajos.contains_key(k) || !normalizar_atajo(v).is_ok_and(|n| tuyos.contains(&n)));
         m.extend(self.atajos.clone());
         m
     }
