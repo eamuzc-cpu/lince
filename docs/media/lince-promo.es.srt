@@ -1,0 +1,43 @@
+1
+00:00:00,600 --> 00:00:04,999
+Cuando programas con varios agentes a la vez, ¿sabes qué está haciendo cada uno?
+
+2
+00:00:06,400 --> 00:00:11,265
+Esto es Lince. Un orquestador de agentes y un editor de código, en la misma ventana.
+
+3
+00:00:11,699 --> 00:00:15,398
+Escribes lo que necesitas, y el Director reparte el trabajo.
+
+4
+00:00:18,800 --> 00:00:22,652
+Uno explora, otro implementa, otro revisa. Y tú lo ves en vivo.
+
+5
+00:00:24,300 --> 00:00:27,814
+Cada cambio se compara lado a lado, y se deshace con un clic.
+
+6
+00:00:28,600 --> 00:00:32,352
+¿Quieres un ajuste? Seleccionas las líneas, y lo pides ahí mismo.
+
+7
+00:00:33,500 --> 00:00:36,770
+Corres las pruebas en la terminal, sin cambiar de ventana.
+
+8
+00:00:37,600 --> 00:00:42,083
+También puedes crear equipos que trabajan solos, y te entregan un informe.
+
+9
+00:00:44,799 --> 00:00:50,150
+Tus notas, la memoria del equipo y tus herramientas se vuelven mapas que puedes recorrer.
+
+10
+00:00:55,000 --> 00:00:59,216
+Combinas los modelos que ya usas, y cambias de Director cuando quieras.
+
+11
+00:01:00,200 --> 00:01:03,669
+Lince es gratis y de código abierto. Pruébalo en GitHub.

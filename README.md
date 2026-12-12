@@ -18,7 +18,7 @@
   <a href="docs/media/lince-promo.mp4"><img src="docs/media/lince-demo.gif" alt="Lince en acción: el Director repartiendo trabajo y la cámara volando al cerebro de archivos" width="880"></a>
 </p>
 
-<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Ver el video completo (28 s)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
+<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Ver el video de la 2.0 (1 min)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
 
 <!-- GitHub no incrusta un .mp4 por ruta relativa. Para verlo dentro de la página, arrastra docs/media/lince-promo.mp4 al
      editor web de este README (o a una Release) y pega aquí la dirección que te genere. -->
@@ -278,6 +278,8 @@ Cada persona lo usa bajo su propia responsabilidad. El software se entrega **sin
 MIT: ver [LICENSE](LICENSE). Copyright (c) 2026 Esteban A. Muñoz Cáceres y colaboradores de Lince.
 
 El entorno de programación incluye [Monaco Editor](https://github.com/microsoft/monaco-editor), [Prettier](https://prettier.io), [Ruff](https://github.com/astral-sh/ruff), [emmet-monaco-es](https://github.com/troy351/emmet-monaco-es) y [xterm.js](https://xtermjs.org), todos con licencia MIT; cada una está junto a su código en `ui/vendor`.
+
+El [video de presentación](docs/media/lince-promo.mp4) usa datos ficticios y una narración sintética hecha con OmniVoice (CC BY-NC 4.0): el video no está cubierto por la licencia MIT y no admite uso comercial.
 
 El fondo estrellado usa la panorámica de la Vía Láctea de ESO/S. Brunier (Creative Commons Atribución 4.0), reducida y muy difuminada: ver [assets/espacio/LICENCIAS.md](assets/espacio/LICENCIAS.md).
 
