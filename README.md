@@ -14,14 +14,11 @@
   <a href="#es-local"><img src="https://img.shields.io/badge/Lince_en_tu_PC-modelos_en_la_nube-6f42c1" alt="Lince corre en tu PC, sin telemetría; los modelos son de la nube de cada proveedor"></a>
 </p>
 
-<p align="center">
-  <a href="docs/media/lince-promo.mp4"><img src="docs/media/lince-demo.gif" alt="Lince en acción: el Director repartiendo trabajo y la cámara volando al cerebro de archivos" width="880"></a>
-</p>
+https://github.com/user-attachments/assets/ec5df775-6a16-4508-b7e5-9172fc9de2ae
 
-<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Ver el video de la 2.0 (1 min)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
+<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Video en alta calidad (1 min)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
 
-<!-- GitHub no incrusta un .mp4 por ruta relativa. Para verlo dentro de la página, arrastra docs/media/lince-promo.mp4 al
-     editor web de este README (o a una Release) y pega aquí la dirección que te genere. -->
+<!-- El reproductor de arriba es docs/media/lince-promo.mp4 comprimido a menos de 10 MB y subido con el editor web de GitHub. -->
 
 ## Qué es
 
