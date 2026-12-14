@@ -79,7 +79,7 @@ class ArranqueActivity : Activity() {
     }
 
     private fun seguir() {
-        startActivity(Intent(this, ConexionActivity::class.java))
+        startActivity(Intent(this, ConexionActivity::class.java).putExtra(ConexionActivity.ATAJO, intent.getStringExtra(ConexionActivity.ATAJO)))
         finish()
     }
 }

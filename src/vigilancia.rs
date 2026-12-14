@@ -19,7 +19,8 @@ pub fn verificable(cfg: &AgenteCfg) -> bool {
 
 /// ¿`ruta` queda dentro de alguna carpeta protegida? Windows no distingue mayúsculas.
 pub fn prohibida(ruta: &Path, protegidas: &[PathBuf]) -> bool {
-    let bajo = |p: &Path| PathBuf::from(crate::fs::limpiar(p).to_string_lossy().replace('/', "\\").to_lowercase());
+    // Con `/`: los dos sistemas la separan en carpetas. Con `\`, en Linux la ruta entera sería un solo nombre.
+    let bajo = |p: &Path| PathBuf::from(crate::fs::limpiar(p).to_string_lossy().replace('\\', "/").to_lowercase());
     let r = bajo(ruta);
     protegidas.iter().any(|p| r.starts_with(bajo(p)))
 }

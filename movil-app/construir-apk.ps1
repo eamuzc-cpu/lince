@@ -5,7 +5,7 @@
 # App Links (el QR abre la app): el APK trae el nombre *.ts.net de TU PC en el manifiesto (-Dns, o se lee de Lince si está
 # abierto en el puerto 7878) y la huella SHA-256 del certificado con que se firma se deja en dist\huella.txt: Lince la sirve en
 # /.well-known/assetlinks.json (arranca Lince desde la carpeta orquestador\ para que la encuentre).
-param([string]$Dns = '', [int]$Puerto = 7878)
+param([string]$Dns = '', [int]$Puerto = 7878, [string]$Servidor = '') # -Servidor x.ts.net: la app se conecta siempre a ese Lince
 Set-Location $PSScriptRoot
 # Sin ErrorActionPreference=Stop: las notas de javac en stderr no son fallos; se mira el código de salida.
 
@@ -41,7 +41,8 @@ if (-not $firmaRelease) {
 
 Push-Location android
 try {
-    $props = @(); if ($Dns) { $props += "-PdnsPc=$Dns" }
+    if ($Servidor -and $Servidor -notmatch '^[a-z0-9.-]+\.ts\.net$') { throw "Nombre de servidor no válido: $Servidor" }
+$props = @(); if ($Dns) { $props += "-PdnsPc=$Dns" }; if ($Servidor) { $props += "-Pservidor=$Servidor" }
     if ($firmaRelease) {
         & .\gradlew.bat :app:assembleRelease --console=plain @props
     } else {

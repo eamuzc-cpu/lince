@@ -148,3 +148,19 @@ fn detectar_tauri_cambia_la_url() {
     assert_eq!(d.comando.join(" "), "npm run dev");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn matar_arbol_alcanza_a_los_nietos() {
+    let marca = format!("31{}", std::process::id()); // segundos de `sleep` que nadie más usa
+    let vivos = || std::fs::read_dir("/proc").unwrap().flatten().filter(|e| std::fs::read(e.path().join("cmdline")).is_ok_and(|c| c == format!("sleep\0{marca}\0").as_bytes())).count();
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.args(["-c", &format!("sleep {marca} & sleep {marca}; true")]).process_group(0);
+    let mut hijo = cmd.spawn().unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(vivos(), 2);
+    super::matar_arbol(hijo.id());
+    hijo.wait().await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(vivos(), 0);
+}

@@ -235,14 +235,17 @@ pub struct ArchivoQ {
 }
 
 /// Diff de la orden `n` (lo que cambió mientras corría), entero o de un solo archivo.
-pub async fn checkpoint_diff(State(est): State<Compartido>, Path((id, n)): Path<(String, u64)>, Query(q): Query<ArchivoQ>) -> Response {
+pub async fn checkpoint_diff(State(est): State<Compartido>, Path((id, n)): Path<(String, u64)>, Query(q): Query<ArchivoQ>, remoto: Option<axum::Extension<crate::remoto::ClienteRemoto>>) -> Response {
     let s = match buscar(&est, &id) {
         Ok(s) => s,
         Err(r) => return r,
     };
     let (antes, despues) = checkpoint::refs_de(&s.id, n);
     match checkpoint::diff_texto(&s.carpeta, &antes, &despues, false, q.ruta.as_deref()).await {
-        Ok(d) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::agente::recortar(&d, 400_000)).into_response(),
+        Ok(d) => {
+            let d = if remoto.is_some() { crate::movil_codigo::sin_claves(&d) } else { d };
+            ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], crate::agente::recortar(&d, 400_000)).into_response()
+        }
         Err(e) => err(StatusCode::BAD_REQUEST, e),
     }
 }

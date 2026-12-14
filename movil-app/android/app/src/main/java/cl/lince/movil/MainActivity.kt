@@ -13,6 +13,7 @@ import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.webkit.CookieManager
+import androidx.activity.OnBackPressedCallback
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -170,7 +171,7 @@ class LincePlugin : Plugin() {
     }
 
     /**
-     * Avisos con la app cerrada: los tres interruptores viven en SharedPreferences (los lee `AvisosService`) y aquí
+     * Avisos con la app cerrada: los interruptores viven en SharedPreferences (los lee `AvisosService`) y aquí
      * solo se enciende o se apaga el foreground service.
      */
     @PluginMethod
@@ -179,10 +180,13 @@ class LincePlugin : Plugin() {
         prefs()
             .edit()
             .putBoolean(Avisos.PREF_ACTIVO, true)
-            .putBoolean(Avisos.PREF_VENCIDO, false)
             .putBoolean(Avisos.PREF_TERMINO, call.getBoolean("termino", true) != false)
             .putBoolean(Avisos.PREF_FALLO, call.getBoolean("fallo", true) != false)
             .putBoolean(Avisos.PREF_APROBACION, call.getBoolean("aprobacion", true) != false)
+            .putBoolean(Avisos.PREF_PRESUPUESTO, call.getBoolean("presupuesto", true) != false)
+            .putBoolean(Avisos.PREF_SILENCIO, call.getBoolean("silencio", false) == true)
+            .putInt(Avisos.PREF_SILENCIO_DESDE, (call.getInt("desde", 22) ?: 22).coerceIn(0, 23))
+            .putInt(Avisos.PREF_SILENCIO_HASTA, (call.getInt("hasta", 8) ?: 8).coerceIn(0, 23))
             .apply()
         AvisosService.arrancar(context)
         call.resolve(estadoAvisos())
@@ -191,7 +195,7 @@ class LincePlugin : Plugin() {
     @PluginMethod
     fun avisosDesactivar(call: PluginCall) {
         if (!deConfianza(call)) return
-        prefs().edit().putBoolean(Avisos.PREF_ACTIVO, false).putBoolean(Avisos.PREF_VENCIDO, false).apply()
+        prefs().edit().putBoolean(Avisos.PREF_ACTIVO, false).apply()
         AvisosService.detener(context)
         call.resolve(estadoAvisos())
     }
@@ -207,7 +211,6 @@ class LincePlugin : Plugin() {
         return JSObject()
             .put("activo", p.getBoolean(Avisos.PREF_ACTIVO, false))
             .put("corriendo", AvisosService.corriendo)
-            .put("vencido", p.getBoolean(Avisos.PREF_VENCIDO, false))
             .put("termino", p.getBoolean(Avisos.PREF_TERMINO, true))
             .put("fallo", p.getBoolean(Avisos.PREF_FALLO, true))
             .put("aprobacion", p.getBoolean(Avisos.PREF_APROBACION, true))
@@ -237,16 +240,36 @@ class MainActivity : BridgeActivity() {
             finish()
             return
         }
+        // Atrás cierra la hoja o el archivo abierto; si la página no tiene nada encima, sale como siempre.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                bridge.webView.evaluateJavascript("window.__atras?.()") { r ->
+                    if (r == "true") return@evaluateJavascript
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
         // El vínculo guardado en la app vuelve a ser la cookie del WebView (Android pudo limpiarla).
         Vinculo.leer(this)?.let { Vinculo.poner(o, it) }
         // Solo páginas del PC elegido; lo pendiente de cargar ("/") se sustituye por esta.
         val pedida = intent.getStringExtra(ABRIR)?.takeIf { it.startsWith("$o/movil") }
-        bridge.webView.loadUrl(pedida ?: "$o/movil")
+        bridge.webView.loadUrl(pedida ?: ("$o/movil" + intent.getStringExtra(ANCLA)?.let { "#$it" }.orEmpty()))
+    }
+
+    /** Tocar un aviso con Lince ya abierto: la página escucha el cambio de `#` y abre lo que anuncia. */
+    override fun onNewIntent(nuevo: Intent) {
+        super.onNewIntent(nuevo)
+        val ancla = nuevo.getStringExtra(ANCLA) ?: return
+        val o = origen ?: return
+        if (Enlace.mismoOrigen(bridge.webView.url, o)) bridge.webView.evaluateJavascript("location.hash=${org.json.JSONObject.quote(ancla)}", null)
+        else bridge.webView.loadUrl("$o/movil#$ancla")
     }
 
     override fun onResume() {
         super.onResume()
-        // Si se pidió «avisar con la app cerrada», se rearma al abrir Lince: Android reinicia su tope de 6 h.
+        // Si se pidió «avisar con la app cerrada», se rearma al abrir Lince: Android pudo haberlo parado.
         AvisosService.reanudar(this)
         // Al volver a primer plano sin VPN: otra vez por la pantalla de conexión (que enciende Tailscale).
         if (estuvoDetras && origen != null && Tailscale.instalado(this) && !Tailscale.hayVpn(this)) {
@@ -274,6 +297,7 @@ class MainActivity : BridgeActivity() {
 
     companion object {
         const val ABRIR = "abrir"
+        const val ANCLA = "ancla"
         @Volatile var reabriendo = false
     }
 }

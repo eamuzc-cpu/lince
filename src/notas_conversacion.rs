@@ -574,11 +574,11 @@ mod tests {
             "orquestador",
             ".git",
             ".git/objects",
-            r"C:\otra",
             "/absoluta",
             absoluta.as_str(),
+            r"C:\otra", // en Linux es un nombre corriente
         ];
-        for c in casos {
+        for c in casos.into_iter().take(if cfg!(windows) { 13 } else { 12 }) {
             assert!(escribir(&boveda, c, &[], &d).is_err(), "debería rechazar {c:?}");
         }
         assert!(!boveda.join("memoria").exists());

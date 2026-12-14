@@ -375,6 +375,7 @@ pub async fn correr(ses: &Arc<Sesion>, c: &Comando, tarea: &str, pide: &str) -> 
 async fn ejecutar(ses: &Sesion, c: &Comando, n: u64) -> (bool, String, String) {
     let Some((programa, args)) = c.comando.split_first() else { return (false, "comando vacío".into(), String::new()) };
     let mut cmd = Command::new(crate::robustez::resolver_programa(programa));
+    crate::agente::sin_llaves(&mut cmd);
     cmd.args(args)
         .current_dir(&ses.carpeta)
         .env("CI", "true") // vitest y jest sin modo «watch»
@@ -383,6 +384,8 @@ async fn ejecutar(ses: &Sesion, c: &Comando, n: u64) -> (bool, String, String) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0); // grupo propio: `matar_arbol` mata el grupo entero
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000);
     let mut hijo = match cmd.spawn() {

@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!lince
+!lince-ver
+!arranque.sh
+!salud.sh
+!lince.ejemplo.toml
+!CLAUDE.trabajo.md
+!agente_nvidia.py
+!lince-parar
+!limpieza.py
+!tunel.py

@@ -22,6 +22,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- QR / enlace de emparejamiento. 1.º: el PC de quien construye el APK, con autoVerify (App Links: abre la app sin preguntar
@@ -72,12 +73,21 @@
                 android:resource="@xml/file_paths"></meta-data>
         </provider>
 
-        <!-- Avisos con la app cerrada: un solo GET SSE a /api/eventos, sin Firebase. `dataSync` es el único tipo que
-             encaja (transferir datos del PC) y Android 15+ lo limita a 6 h por 24 h: `AvisosService.onTimeout` lo para. -->
+        <!-- Avisos con la app cerrada: un solo GET SSE a /api/eventos, sin Firebase. `specialUse` no tiene el tope de 6 h de
+             `dataSync` (Android 15+); Google Play lo revisa, pero este APK se instala directamente. -->
         <service
             android:name=".AvisosService"
             android:exported="false"
-            android:foregroundServiceType="dataSync" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Escucha los avisos del PC del propio usuario para notificarlos" />
+        </service>
+        <receiver
+            android:name=".AccionAviso"
+            android:exported="false" />
+        <!-- Servidor fijo (construir-apk.ps1 -Servidor): vacío = se elige el PC con el QR. -->
+        <meta-data android:name="lince.servidor" android:value="${servidor}" />
     </application>
 
     <queries>
@@ -90,7 +100,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- El servicio en primer plano y su tipo (obligatorios desde Android 14 / targetSdk 34). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- Se pide una sola vez y explicado (Ajustes > Avisos): sin esto Android puede retrasar los avisos con la pantalla apagada. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 </manifest>

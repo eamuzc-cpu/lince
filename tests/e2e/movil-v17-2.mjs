@@ -57,7 +57,8 @@ try {
   await pag.waitForTimeout(1500);
   const {ancho, alto} = await pag.evaluate(() => window.__escena.diag());
   assert.ok(ancho >= 0.8, `el sistema ocupa ≥80 % del ancho (${(ancho * 100).toFixed(0)} %)`);
-  assert.ok(alto >= 0.7, `y buena parte del alto (${(alto * 100).toFixed(0)} %)`);
+  // v2.1: órbitas redondas como las del PC; en vertical manda el ancho (antes se estiraban para llenar el alto).
+  assert.ok(alto >= 0.5, `y buena parte del alto (${(alto * 100).toFixed(0)} %)`);
   paso(`encuadre: ocupa ${(ancho * 100).toFixed(0)} % del ancho y ${(alto * 100).toFixed(0)} % del alto`);
 
   const rects = () => pag.$$eval('#escena .nodo.breve', l => l.map(e => { const r = e.getBoundingClientRect(); return {id: e.dataset.id, oculto: e.classList.contains('oculto'), x: r.x, y: r.y, w: r.width, h: r.height}; }));

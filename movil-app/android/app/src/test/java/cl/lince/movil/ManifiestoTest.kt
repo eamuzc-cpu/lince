@@ -73,19 +73,20 @@ class ManifiestoTest {
     @Test
     fun laVersionSubio() {
         val g = File("build.gradle").readText()
-        assertTrue(Regex("versionCode\\s+(\\d+)").find(g)!!.groupValues[1].toInt() >= 5)
-        assertTrue(g.contains("versionName \"1.5\""))
+        assertTrue(Regex("versionCode\\s+(\\d+)").find(g)!!.groupValues[1].toInt() >= 10)
+        assertTrue(g.contains("versionName \"2.3\""))
     }
 
-    /** Avisos con la app cerrada: sin Firebase hay un foreground service `dataSync` (Android 14+ exige tipo y permiso). */
+    /** Avisos con la app cerrada: sin Firebase hay un foreground service `specialUse` (Android 14+ exige tipo y permiso). */
     @Test
-    fun elServicioDeAvisosEsDataSyncYNoSeExporta() {
+    fun elServicioDeAvisosEsSpecialUseYNoSeExporta() {
         val servicio = elementos(manifiesto, "service").single { it.getAttribute("android:name") == ".AvisosService" }
-        assertEquals("dataSync", servicio.getAttribute("android:foregroundServiceType"))
+        assertEquals("specialUse", servicio.getAttribute("android:foregroundServiceType"))
         assertEquals("false", servicio.getAttribute("android:exported"))
         val permisos = elementos(manifiesto, "uses-permission").map { it.getAttribute("android:name") }
         assertTrue(permisos.contains("android.permission.FOREGROUND_SERVICE"))
-        assertTrue(permisos.contains("android.permission.FOREGROUND_SERVICE_DATA_SYNC"))
+        assertTrue(permisos.contains("android.permission.FOREGROUND_SERVICE_SPECIAL_USE"))
         assertTrue(permisos.contains("android.permission.POST_NOTIFICATIONS"))
+        assertEquals("false", elementos(manifiesto, "receiver").single().getAttribute("android:exported"))
         assertTrue("el servicio tiene que estar en el código", File("src/main/java/cl/lince/movil/AvisosService.kt").exists())
     }}

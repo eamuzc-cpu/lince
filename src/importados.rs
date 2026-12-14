@@ -52,7 +52,7 @@ fn escribe_segun(d: &Definicion) -> bool {
 }
 
 /// Producir video toma horas: el presupuesto de código (45 min) no alcanza para una pieza.
-pub const DE_MEDIOS: sistemas::Presupuesto = sistemas::Presupuesto { turnos: 80, tokens: 5_000_000, minutos: 240 };
+pub const DE_MEDIOS: sistemas::Presupuesto = sistemas::TOPES;
 
 /// (binarios, bytes de binarios) de la carpeta, mirando como mucho 20.000 entradas.
 pub fn pesar(carpeta: &Path) -> (usize, u64) {
@@ -80,7 +80,11 @@ pub fn pesar(carpeta: &Path) -> (usize, u64) {
 }
 
 /// ¿Carpeta de medios/producción? Muchos binarios: la copia aparte no los llevaría y la foto no puede guardarlos.
+/// Una carpeta recién creada aún no tiene peso: se declara con un archivo `.lince-medios`.
 pub fn de_medios(carpeta: &Path) -> bool {
+    if carpeta.join(".lince-medios").is_file() {
+        return true;
+    }
     let (n, bytes) = pesar(carpeta);
     n > 200 || bytes > 500 * 1024 * 1024
 }
@@ -251,6 +255,27 @@ pub fn dar_mcp(a: &mut AgenteCfg, mcp: &[String]) {
         }
         None => a.comando.extend(["--allowedTools".into(), permitidos.join(",")]),
     }
+}
+
+/// Cambia los MCP de un sistema importado por otros registrados en Lince. Solo para quien produce: el revisor no recibe nuevos.
+/// Los de un plugin vienen en su propio archivo y no se mezclan.
+pub fn cambiar_mcp(s: &mut Sistema, mcp: &[String]) -> Result<bool, String> {
+    let Some(imp) = s.importado.as_mut() else { return Ok(false) };
+    if imp.mcp_config.is_some() {
+        return Err("este sistema usa los MCP de su plugin: cámbialos por subagente".into());
+    }
+    if imp.mcp == mcp {
+        return Ok(false);
+    }
+    imp.mcp = mcp.to_vec();
+    for sub in &mut s.equipo {
+        if sub.escribe {
+            sub.mcp = mcp.to_vec();
+        } else {
+            sub.mcp.retain(|m| mcp.contains(m));
+        }
+    }
+    Ok(true)
 }
 
 pub fn vestir(a: &mut AgenteCfg, imp: &Importado, clave: &str, nombre: &str, mcp: &[String]) {

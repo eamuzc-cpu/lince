@@ -99,6 +99,12 @@ fn servidor(puerto: u16, remoto: Arc<Remoto>) -> Router {
         .route("/api/movil/ajustes", any(ok))
         .route("/api/movil/vincular", any(ok))
         .route("/api/movil/dispositivos/{id}", any(ok))
+        .route("/api/movil/dispositivos/{id}/editar", any(ok))
+        .route("/api/movil/codigo/{id}", any(ok))
+        .route("/api/movil/codigo/{id}/buscar", any(ok))
+        .route("/api/movil/codigo/{id}/archivo", any(ok))
+        .route("/api/movil/codigo/{id}/anterior", any(ok))
+        .route("/api/sesiones/{id}/archivos", any(ok))
         .route("/api/movil/tailscale/login", any(ok))
         .layer(middleware::from_fn_with_state(Puerta { puerto, remoto }, puerta))
 }
@@ -275,8 +281,28 @@ fn leer_notas_viene_encendido_tambien_con_un_archivo_antiguo() {
 /// Los E2E móviles corren desde el PC (loopback), donde no se mira `REMOTAS`: aquí se comprueba que cada `/api/…` que pide la
 /// app del teléfono esté permitida, o en el teléfono real daría 403.
 #[test]
+fn los_modulos_3d_del_escritorio_se_sirven_al_telefono() {
+    let patrones = crate::remoto::patrones_remotos("GET");
+    let fuentes = [include_str!("../ui/movil/escena.js"), include_str!("../ui/hijos.js"), include_str!("../ui/sistema-solar.js"), include_str!("../ui/lanzamiento.js"), include_str!("../ui/sonda.js"), include_str!("../ui/asteroides.js"), include_str!("../ui/motas3d.js")];
+    let mut vistos = 0;
+    for f in fuentes {
+        for marca in ["from '/", "import('/"] {
+            for (i, _) in f.match_indices(marca) {
+                let ruta = f[i + marca.len() - 1..].split('\'').next().unwrap();
+                if ruta.starts_with("/movil/") {
+                    continue; // los propios de la app van por la ruta pública /movil
+                }
+                vistos += 1;
+                assert!(patrones.iter().any(|p| *p == ruta), "«{ruta}» no está en REMOTAS");
+                assert!(include_str!("../ui/movil/sw.js").contains(ruta), "«{ruta}» falta en la copia sin conexión");
+            }
+        }
+    }
+    assert!(vistos >= 6, "solo vi {vistos} módulos");
+}
+#[test]
 fn todo_lo_que_pide_la_app_movil_esta_permitido() {
-    let fuentes = [include_str!("../ui/movil/movil.js"), include_str!("../ui/movil/escena.js"), include_str!("../ui/movil/ajustes.js"), include_str!("../ui/movil/cerebros.js"), include_str!("../ui/movil/agentes.js")];
+    let fuentes = [include_str!("../ui/movil/movil.js"), include_str!("../ui/movil/escena.js"), include_str!("../ui/movil/ajustes.js"), include_str!("../ui/movil/cerebros.js"), include_str!("../ui/movil/agentes.js"), include_str!("../ui/movil/codigo.js")];
     let patrones: Vec<&str> = ["GET", "POST", "PUT", "DELETE"].iter().flat_map(|m| crate::remoto::patrones_remotos(m)).collect();
     let casa = |ruta: &str, patron: &str| {
         let (r, p): (Vec<&str>, Vec<&str>) = (ruta.split('/').collect(), patron.split('/').collect());
@@ -306,6 +332,38 @@ fn todo_lo_que_pide_la_app_movil_esta_permitido() {
         }
     }
     assert!(vistas > 15, "solo vi {vistas} rutas: ¿cambió la forma de pedirlas?");
+}
+
+#[test]
+fn un_dispositivo_de_antes_sigue_vinculado_y_sin_permiso_para_editar() {
+    let dir = temp_dir("antiguo");
+    let ruta = dir.join("dispositivos.json");
+    let hash = huella("t");
+    std::fs::write(&ruta, format!(r#"{{"activo":true,"dispositivos":[{{"id":"d1","nombre":"n","modelo":"m","hash":"{hash}","creado":1,"visto":{}}}]}}"#, crate::memoria::unix_secs())).unwrap();
+    let r = Remoto::cargar(ruta, sin_tailscale());
+    assert_eq!(r.valido("t").as_deref(), Some("d1"), "actualizar Lince no desvincula el teléfono");
+    assert!(!r.puede_editar("d1"));
+}
+
+#[tokio::test]
+async fn guardar_codigo_pide_el_permiso_de_ese_dispositivo() {
+    let b = arrancar("editar").await;
+    let (token, id) = b.tailnet();
+    let (url, cab) = (b.url("/api/movil/codigo/s1/archivo"), b.cabeceras_tailnet(&token));
+    let guarda = || async { pedir(Method::PUT, &url, &cab).await.status().as_u16() };
+    for r in ["", "/buscar?q=ab", "/archivo?ruta=a", "/anterior?ruta=a"] {
+        let u = b.url(&format!("/api/movil/codigo/s1{r}"));
+        assert_eq!(pedir(Method::GET, &u, &cab).await.status().as_u16(), 200, "leer «{r}» no pide permiso");
+        assert_eq!(pedir(Method::GET, &u, &[("host", "pc.tail.ts.net".to_string())]).await.status().as_u16(), 401, "«{r}» sin token");
+    }
+    assert_eq!(guarda().await, 403, "de fábrica, apagado");
+    assert!(b.remoto.permitir_edicion(&id, true).unwrap());
+    assert_eq!(guarda().await, 200);
+    let otro = b.remoto.canjear(&b.remoto.nuevo_codigo().unwrap(), "otro", "m").unwrap();
+    assert_eq!(pedir(Method::PUT, &url, &b.cabeceras_tailnet(&otro)).await.status().as_u16(), 403, "el permiso es de un solo dispositivo");
+    b.remoto.permitir_edicion(&id, false).unwrap();
+    assert_eq!(guarda().await, 403, "apagarlo en el PC corta al instante");
+    assert!(!b.remoto.permitir_edicion("nadie", true).unwrap());
 }
 
 #[tokio::test]
@@ -384,6 +442,12 @@ async fn cada_ruta_bloqueada_responde_403() {
         (Method::POST, "/api/movil/vincular", "/api/movil/vincular"),
         (Method::DELETE, "/api/movil/dispositivos/{id}", "/api/movil/dispositivos/dv1"),
         (Method::POST, "/api/movil/tailscale/login", "/api/movil/tailscale/login"),
+        // v2.3: el teléfono no se da permiso a sí mismo, ni borra o mueve archivos
+        (Method::PUT, "/api/movil/dispositivos/{id}/editar", "/api/movil/dispositivos/dv1/editar"),
+        (Method::PUT, "/api/movil/codigo/{id}/archivo", "/api/movil/codigo/s1/archivo"),
+        (Method::POST, "/api/movil/codigo/{id}/archivo", "/api/movil/codigo/s1/archivo"),
+        (Method::DELETE, "/api/movil/codigo/{id}/archivo", "/api/movil/codigo/s1/archivo"),
+        (Method::POST, "/api/sesiones/{id}/archivos", "/api/sesiones/s1/archivos"),
         (Method::GET, "/", "/"),
         (Method::POST, "/api/sesiones", "/api/sesiones"),
         (Method::DELETE, "/api/sesiones/{id}", "/api/sesiones/s1"),

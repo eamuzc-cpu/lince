@@ -3,7 +3,7 @@
 
 /**
  * @param ctx  {THREE, CSS2DObject, camera, h, M, halo(color, escala, op), aroTex, mota(x,y,z,vx,vy,vz,color,vida), reducir(), D_REF}
- * @param opc  {padre, centro, id, color, agentes: [{id, color, critico}], etiqueta(a, esDir) → button, rejilla}
+ * @param opc  {padre, centro, id, color, agentes: [{id, color, critico}], etiqueta(a, esDir) → button, radios: {r0, paso, rc, pc, planeta}}
  */
 import {crearSondas} from '/sonda.js';
 let sondas = null; // las geometrías de la sonda, una sola vez para toda la escena
@@ -112,7 +112,7 @@ export function crearSistemaSolar(ctx, opc) {
     const orbita = new THREE.Group();
     orbita.rotation.set(tilts[k], 0, esCrit ? -TWIST[k] : TWIST[k]); grupo.add(orbita);
     const aro = crearAro(r, color, esCrit ? .32 : .4); orbita.add(aro);
-    const radio = esCrit ? 8.5 : 7.5;
+    const radio = (esCrit ? 8.5 : 7.5) * (opc.radios?.planeta ?? 1);
     const mat = new THREE.MeshStandardMaterial({color, emissive: color, emissiveIntensity: .2, roughness: .45, metalness: .15, transparent: true});
     // «Pensando»: la superficie ondula (suma de senos = ruido suave) mientras el agente razona sin escribir. uOnda 0 = esfera lisa.
     const uni = {uT: {value: 0}, uOnda: {value: 0}};
@@ -145,8 +145,9 @@ export function crearSistemaSolar(ctx, opc) {
       tam: 1, color: new THREE.Color(color), estado: 'inactivo', vuelo: 0, pulso: -9, flash: -9, temblor: -9, tras: false, uni, onda: 0, razona: false, escribio: -9, radio,
       nace: null, nk: 1, cuota: 0, barrido: null, sale: null});
   }
-  colocar(opc.agentes.filter(a => !a.critico), 110, 52, TILT, false);
-  colocar(opc.agentes.filter(a => a.critico), 305, 26, [1.15, -.85], true);
+  const {r0: R0 = 110, paso: PASO = 52, rc: RC = 305, pc: PC = 26} = opc.radios ?? {}; // el teléfono las junta: su pantalla es angosta
+  colocar(opc.agentes.filter(a => !a.critico), R0, PASO, TILT, false);
+  colocar(opc.agentes.filter(a => a.critico), RC, PC, [1.15, -.85], true);
 
   /** Un agente nuevo en un sistema ya dibujado: en la primera órbita libre, naciendo desde el núcleo. */
   function agregar(a) {

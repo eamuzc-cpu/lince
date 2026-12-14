@@ -862,7 +862,7 @@ solo_lectura = false
     fn aplicar_presupuesto_se_recorta_a_los_topes() {
         let cfg = config();
         let mut s = sistema();
-        let e = edicion(json!({"presupuesto": {"turnos": 500, "tokens": 9000000, "minutos": 999}}));
+        let e = edicion(json!({"presupuesto": {"turnos": 500, "tokens": 99000000, "minutos": 9999}}));
         let cambios = aplicar(&cfg, &mut s, &e).unwrap();
         assert_eq!(s.presupuesto, Some(TOPES));
         assert!(cambios.iter().any(|c| c.contains("recort")), "{cambios:?}");

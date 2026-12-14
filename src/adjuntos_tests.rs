@@ -1,5 +1,6 @@
 //! Tests de `adjuntos.rs` (chips del mensaje y carpetas de fuera) y de `principal::guion_soltar`.
 use super::*;
+#[cfg(windows)]
 use crate::principal::guion_soltar;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -166,6 +167,7 @@ fn mas_de_veinte_rutas_solo_dejan_veinte() {
 
 // ---------- guion_soltar ----------
 
+#[cfg(windows)]
 #[test]
 fn guion_soltar_lleva_fase_shift_y_rutas() {
     let raiz = temp("guion");
@@ -192,6 +194,7 @@ fn guion_soltar_lleva_fase_shift_y_rutas() {
     limpiar(&raiz);
 }
 
+#[cfg(windows)]
 #[test]
 fn guion_soltar_escapa_comillas_barra_y_cierre_de_script() {
     let raro = PathBuf::from("C:\\carpeta \"doblada\"\\</script>\\archivo\u{2028}raro.md");
@@ -208,6 +211,7 @@ fn guion_soltar_escapa_comillas_barra_y_cierre_de_script() {
     assert_eq!(r["dir"], json!(false));
 }
 
+#[cfg(windows)]
 #[test]
 fn guion_soltar_solo_lee_contenido_con_shift_y_texto_pequeno() {
     let raiz = temp("contenido");
@@ -233,6 +237,7 @@ fn guion_soltar_solo_lee_contenido_con_shift_y_texto_pequeno() {
     limpiar(&raiz);
 }
 
+#[cfg(windows)]
 #[test]
 fn guion_soltar_entra_y_sale_no_leen_contenido() {
     let raiz = temp("fases");

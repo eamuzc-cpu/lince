@@ -131,6 +131,8 @@ export function crearEditor({h, sesionActiva, avisoFlotante, iconoModulo, comboD
       const ya = docs.find(d => d.tipo === 'web' && d.sid === o.id && d.ruta === destino);
       if (ya) { ya.frame.src = src; mostrar(ya); return; }
     }
+    const pagina = x => x.split('#')[0], abierta = docs.find(d => d.tipo === 'web' && !d.ruta && pagina(d.src) === pagina(src));
+    if (abierta) { if (src.includes('#')) abierta.frame.src = abierta.src = src; mostrar(abierta); return; } // la misma página en otra sección: va a ella sin recargar
     nombre ??= (() => { try { return new URL(src).host; } catch { return src; } })();
     const d = {id: crypto.randomUUID(), tipo: 'web', sid: o?.id, ruta: /^https?:/i.test(destino) ? null : destino, src, nombre};
     d.frame = h('iframe', {class: 'doc-web', src, title: nombre, sandbox: 'allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads'});

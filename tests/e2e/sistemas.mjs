@@ -1,4 +1,4 @@
-﻿// E2E v23: sistemas hijos de punta a punta con CLIs FALSAS (no gasta cuota). Un Lince aislado: el Director principal propone,
+// E2E v23: sistemas hijos de punta a punta con CLIs FALSAS (no gasta cuota). Un Lince aislado: el Director principal propone,
 // se lanza, el director hijo arma su equipo y ordena, entrega, se rechaza y se revierte; además: lo escrito fuera de la carpeta
 // del contrato vuelve atrás, un hijo no usa agentes del principal ni crea sistemas, y «apagar» mata también a los nietos.
 //
@@ -233,6 +233,7 @@ try {
   }
   // En copia aparte (lo normal): dos escriben a la vez en la misma carpeta, nada llega a la tuya hasta aprobar, aprobar
   // integra, y si cambiaste lo mismo hay conflicto y no se toca nada.
+  rmSync(join(proyecto, 'fuera.txt'), {force: true}); git('checkout', '--', 'raiz.txt'); // restos del caso en la propia carpeta (desde v27.1 se avisan, no se revierten)
   const hecho = join(proyecto, 'sub', 'hecho.txt');
   const uno = await crear({nombre: 'Copia', objetivo: 'crear hecho.txt'}), par = await crear({nombre: 'Paralelo', objetivo: 'crear hecho.txt'});
   for (const id of [uno, par]) assert.equal((await api('POST', `/api/sistemas/${id}/lanzar`)).estado, 200, 'sin preguntar: cada uno en su copia');
@@ -369,7 +370,7 @@ try {
   await vista('principal');
   await pag.click('.ag-nom:has-text("Corto")');
   await vista('hijo');
-  await pag.click('.ag-nom:has-text("Director principal")');
+  await pag.click('.ag-nom[title="Pestaña visible: centrar su sistema"]');
   await vista('principal');
   assert.ok((await diag()).nacidos >= 1, 'el sistema lanzado está completo');
   assert.equal((await fetch(URL_ + '/universo3d.js')).status, 404);

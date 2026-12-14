@@ -36,6 +36,11 @@ class ConexionActivity : AppCompatActivity() {
     /** Cada intento tiene su número: un sondeo viejo no pisa la pantalla nueva. */
     @Volatile private var intento = 0
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    /** APK armado con `-Servidor`: ese Lince es siempre el destino (funciona con el PC apagado). Vacío: se elige un PC. */
+    private val servidor: String? by lazy {
+        runCatching { packageManager.getApplicationInfo(packageName, android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("lince.servidor") }
+            .getOrNull()?.takeIf { it.isNotBlank() }?.let { "https://$it" }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -100,6 +105,7 @@ class ConexionActivity : AppCompatActivity() {
 
     /** Pone a la vista lo que hizo falta para llegar aquí y decide qué sigue. `emparejar` es el enlace de un QR ya aceptado. */
     private fun conectar(emparejar: String? = null) {
+        servidor?.let { s -> if (prefs.getString(URL_PC, null) != s) { Vinculo.borrar(this, prefs.getString(URL_PC, null)); prefs.edit().putString(URL_PC, s).apply() } }
         val origen = prefs.getString(URL_PC, null) ?: return bienvenida()
         if (!Tailscale.instalado(this)) {
             pantalla("Falta Tailscale", "Instálalo, inicia sesión con la misma cuenta que tu PC y vuelve.")
@@ -108,7 +114,7 @@ class ConexionActivity : AppCompatActivity() {
             boton("Vincular otro PC") { otroPc() }
             return
         }
-        pantalla("Conectando con tu PC…", origen.removePrefix("https://"), cargando = true)
+        pantalla(if (origen == servidor) "Conectando con el servidor…" else "Conectando con tu PC…", origen.removePrefix("https://"), cargando = true)
         boton("Ajustes") { ajustes() }
         if (!Tailscale.hayVpn(this)) Tailscale.pedir(this, Tailscale.CONECTAR)
         val mio = ++intento
@@ -189,7 +195,8 @@ class ConexionActivity : AppCompatActivity() {
             )
             boton("Abrir ajustes de VPN") { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
         } else {
-            pantalla("Tu PC o Lince está apagado", "No responde ${origen.removePrefix("https://")}. Enciende el PC, abre Lince y comprueba que el acceso móvil esté activado.")
+            if (origen == servidor) pantalla("El servidor no responde", "No responde ${origen.removePrefix("https://")}. Revisa que Tailscale esté conectado; el servidor no depende de tu PC.")
+            else pantalla("Tu PC o Lince está apagado", "No responde ${origen.removePrefix("https://")}. Enciende el PC, abre Lince y comprueba que el acceso móvil esté activado.")
             if (emparejar == null && Vinculo.leer(this) != null) boton("Ver el último historial") { abrir("$origen/movil") }
         }
         boton("Reintentar conexión") { conectar(emparejar) }
@@ -288,6 +295,8 @@ class ConexionActivity : AppCompatActivity() {
     private fun leido(texto: String) {
         val url = Enlace.pegado(texto, prefs.getString(URL_PC, null)) ?: return aviso("Ese QR o enlace no es de Lince.")
         val origen = Enlace.origen(url) ?: return aviso("Ese QR o enlace no es de Lince.")
+        if (servidor != null && origen != servidor) return aviso("Esta app se conecta solo al servidor (${servidor?.removePrefix("https://")}). Escanea el QR que genera el servidor, no el del PC.")
+        if (origen == servidor) { prefs.edit().putString(URL_PC, origen).apply(); return conectar(url) } // el servidor ya viene en la app: no hay nada que confirmar
         AlertDialog.Builder(this)
             .setTitle("Vincular con este PC")
             .setMessage("${origen.removePrefix("https://")}\n\nContinúa solo si es el nombre de TU PC.")
@@ -315,7 +324,7 @@ class ConexionActivity : AppCompatActivity() {
     private fun abrir(url: String) {
         MainActivity.reabriendo = true
         startActivity(
-            Intent(this, MainActivity::class.java).putExtra(MainActivity.ABRIR, url)
+            Intent(this, MainActivity::class.java).putExtra(MainActivity.ABRIR, intent.getStringExtra(ATAJO)?.takeIf { it in ATAJOS }?.let { "$url#ir=$it" } ?: url)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
         )
         finish()
@@ -330,6 +339,9 @@ class ConexionActivity : AppCompatActivity() {
         const val EMPAREJAR = "emparejar"
         /** Pedir vincular de nuevo (lo llama la página «sin vincular» dentro de la app). */
         const val VINCULAR = "vincular"
+        /** Atajo del lanzador (res/xml/shortcuts.xml). Solo estas tres pestañas; la página vuelve a validarlo. */
+        const val ATAJO = "atajo"
+        val ATAJOS = setOf("orden", "codigo", "agentes")
         private val FONDO = Color.parseColor("#0B0D0E")
         private val HUESO = Color.parseColor("#EAE6DF")
         private val MUTE = Color.parseColor("#8E999C")

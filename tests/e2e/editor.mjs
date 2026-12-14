@@ -2,6 +2,7 @@
 // aparece solo (en vivo), un HTML se ve a pantalla completa y volver a la pestaña del proyecto oculta los documentos.
 //   node tests/e2e/editor.mjs [carpeta-de-fotos]      Variables: LINCE_EXE, PLAYWRIGHT_CORE, NAVEGADOR
 import {spawn} from 'node:child_process';
+import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -24,6 +25,7 @@ const PUERTO = 7987, URL_ = `http://127.0.0.1:${PUERTO}`;
 const tmp = mkdtempSync(join(tmpdir(), 'lince-editor-'));
 const orq = join(tmp, 'orq'), proyecto = join(tmp, 'proyecto');
 for (const d of [orq, proyecto, join(tmp, 'local'), join(tmp, 'casa')]) mkdirSync(d, {recursive: true});
+mkdirSync(join(proyecto, 'estudio-video'), {recursive: true}); writeFileSync(join(proyecto, 'estudio-video', 'Estudio en Lince.lnk'), '');
 writeFileSync(join(proyecto, 'app.py'), 'print(1)\n');
 writeFileSync(join(proyecto, 'index.html'), '<!DOCTYPE html><title>Hola</title><h1 id="t">Hola desde el proyecto</h1>\n');
 writeFileSync(join(orq, 'lince.toml'), `[servidor]\npuerto = ${PUERTO}\n[proyecto]\ncarpeta = ${JSON.stringify(proyecto)}
@@ -38,7 +40,7 @@ try {
   for (const t0 = Date.now(); Date.now() - t0 < 30000;) { if (await fetch(URL_).then(r => r.ok, () => false)) break; await dormir(300); }
   nav = await chromium.launch({executablePath: navegador, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
   const ctx = await nav.newContext({viewport: {width: 1440, height: 900}});
-  await ctx.addInitScript(() => localStorage.setItem('lince.sin-aviso-carpeta', 'true'));
+  await ctx.addInitScript(() => { try { localStorage.setItem('lince.sin-aviso-carpeta', 'true'); } catch { /* el Estudio de verdad no se deja ver en el puerto de pruebas */ } });
   const pag = await ctx.newPage();
   const errores = []; pag.on('pageerror', e => errores.push(e.message));
   pag.on('dialog', d => d.accept());
@@ -48,6 +50,14 @@ try {
   await pag.evaluate(() => window.__lince.mostrarModulo('arch'));
   await pag.waitForSelector('#arbol li[data-nombre="app.py"] > button', {timeout: 15000});
 
+  // 0. El botón «Estudio» lo abre en una pestaña como las de código; pulsarlo otra vez la enfoca, no la duplica.
+  const estudio = createServer((_, r) => r.end('estudio')).on('error', () => {}).listen(48780, '127.0.0.1'); // si ya corre el de verdad, sirve ese
+  await pag.click('#btn-estudio');
+  await pag.waitForSelector('#docs:not([hidden]) iframe[src="http://127.0.0.1:48780/"]', {timeout: 20000});
+  await pag.click('#tabs .tab'); await pag.click('#btn-estudio');
+  await pag.waitForSelector('#docs:not([hidden])');
+  ok((await pag.locator('#tabs-doc .tab.doc .nom').allTextContents()).join() === 'Estudio', 'el botón Estudio abre una sola pestaña');
+  await pag.click('#tabs-doc .tab.doc .x'); estudio.close();
   // 1. Doble clic → pestaña con Monaco y el contenido del disco.
   await pag.locator('#arbol li[data-nombre="app.py"] > button').first().dblclick();
   await pag.waitForSelector('#docs:not([hidden]) .monaco-editor', {timeout: 60000});
@@ -68,7 +78,8 @@ try {
   if (fotos) await pag.screenshot({path: join(fotos, 'E1-editor.png')});
 
   // 3. En vivo: otro (un agente) cambia el archivo → el editor lo trae solo.
-  writeFileSync(join(proyecto, 'app.py'), 'print(3)\n');
+  mkdirSync(join(proyecto, 'estudio-video'), {recursive: true}); writeFileSync(join(proyecto, 'estudio-video', 'Estudio en Lince.lnk'), '');
+writeFileSync(join(proyecto, 'app.py'), 'print(3)\n');
   for (let i = 0; i < 24 && (await texto()) !== 'print(3)\n'; i++) await dormir(250);
   ok((await texto()) === 'print(3)\n', 'un cambio externo aparece solo');
 

@@ -23,6 +23,7 @@ mod sombra;
 mod duelo;
 mod notas_chat;
 mod movil_cerebros;
+mod movil_codigo;
 mod movil_sistemas;
 mod primer_uso;
 mod apimisc;
@@ -51,7 +52,19 @@ mod notas_conversacion;
 mod prefs;
 mod robustez;
 mod preview;
+#[cfg(windows)]
 mod principal;
+/// Sin ventana fuera de Windows: nadie atiende sus órdenes.
+#[cfg(not(windows))]
+mod principal {
+    pub enum Orden {
+        Enfocar,
+        Atencion,
+    }
+    pub fn enviar(_: Orden) -> bool {
+        false
+    }
+}
 mod prompts;
 mod pruebas;
 mod remoto;
@@ -70,6 +83,7 @@ mod ide;
 mod importados;
 mod importar;
 mod tailscale;
+mod tunel;
 mod terminal;
 mod tocados;
 mod tomlcfg;
@@ -337,13 +351,27 @@ impl Servidor {
 /// tokio corre en sus propios hilos y el principal queda libre para la ventana (tao lo exige).
 fn arrancar(orq: PathBuf) -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let sin_ventana = args.iter().any(|a| a == "--sin-ventana");
+    let sin_ventana = cfg!(not(windows)) || args.iter().any(|a| a == "--sin-ventana");
     let ruta = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| orq.join("lince.toml"));
     let rt = tokio::runtime::Runtime::new().context("no se pudo iniciar tokio")?;
     let Some(s) = rt.block_on(preparar(orq, ruta, sin_ventana))? else { return Ok(()) };
-    if sin_ventana {
-        return rt.block_on(Servidor::atender(s.escucha, s.app));
+    #[cfg(windows)]
+    if !sin_ventana {
+        return con_ventana(rt, s);
     }
+    // Al parar el contenedor llega SIGTERM: sin esto se perdía lo que aún no estaba en el disco.
+    #[cfg(unix)]
+    rt.spawn(async {
+        if let Ok(mut fin) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            fin.recv().await;
+            salir("el sistema pidió cerrar");
+        }
+    });
+    rt.block_on(Servidor::atender(s.escucha, s.app))
+}
+
+#[cfg(windows)]
+fn con_ventana(rt: tokio::runtime::Runtime, s: Servidor) -> Result<()> {
     match principal::crear(&s.est, &s.url) {
         Ok(ventana) => {
             let (escucha, app) = (s.escucha, s.app);
@@ -495,9 +523,11 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/hijos.js", get(api::hijos_js))
         .route("/sesiones3d.js", get(api::sesiones3d_js))
         .route("/monitor.js", get(api::monitor_js))
+        .route("/hub.js", get(api::hub_js))
         .route("/editor.js", get(api::editor_js))
         .route("/ide.js", get(api::ide_js))
         .route("/cuotas.js", get(api::cuotas_js))
+        .route("/motas3d.js", get(api::motas3d_js))
         .route("/asteroides.js", get(api::asteroides_js))
         .route("/sonda.js", get(api::sonda_js))
         .route("/visuales.js", get(api::visuales_js))
@@ -512,6 +542,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/agentes", get(api::agentes))
         .route("/api/sistemas", get(sistemas_run::listar).post(sistemas_run::crear))
         .route("/api/sistemas/apagar", post(sistemas_run::parar_todos))
+        .route("/api/servidor-remoto/abrir", post(tunel::abrir))
         .route("/api/sistemas/{id}", delete(sistemas_run::borrar).put(sistemas_run::editar_http))
         .route("/api/sistemas/importar", post(sistemas_run::importar))
         .route("/api/importables", get(sistemas_run::importables))
@@ -542,11 +573,16 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/movil/sistemas", get(movil_sistemas::listar))
         .route("/api/movil/sistemas/{id}", get(movil_sistemas::ficha))
         .route("/api/movil/sistemas/{id}/{accion}", post(movil_sistemas::accion))
+        .route("/api/movil/codigo/{id}", get(movil_codigo::listar))
+        .route("/api/movil/codigo/{id}/buscar", get(movil_codigo::buscar))
+        .route("/api/movil/codigo/{id}/archivo", get(movil_codigo::leer).put(movil_codigo::guardar))
+        .route("/api/movil/codigo/{id}/anterior", get(movil_codigo::anterior))
         .route("/api/movil/nota", get(movil_cerebros::nota))
         .route("/api/movil/ajustes", axum::routing::put(apimovil::ajustes))
         .route("/api/movil/diagnostico", post(apimovil::diagnostico))
         .route("/api/movil/vincular", post(apimovil::vincular))
         .route("/api/movil/dispositivos/{id}", delete(apimovil::revocar))
+        .route("/api/movil/dispositivos/{id}/editar", axum::routing::put(apimovil::permitir_edicion))
         .route("/api/movil/tailscale/login", post(apimovil::tailscale_login))
         .route("/api/sesiones/{id}/memoria", get(api::memoria))
         .route("/api/sesiones/{id}/memoria/archivo", get(api::memoria_archivo))
@@ -557,6 +593,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/sesiones/{id}/ide/archivos", get(ide::archivos))
         .route("/api/sesiones/{id}/ide/localizar", get(ide::localizar))
         .route("/api/ide/externo", get(ide::externo))
+        .route("/api/estudio", post(api::estudio_abrir))
         .route("/api/sesiones/{id}/ide/buscar", get(ide::buscar))
         .route("/api/sesiones/{id}/ide/version", get(ide::version))
         .route("/api/sesiones/{id}/ide/culpa", get(ide::culpa))
@@ -675,6 +712,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
 
 /// Respaldo sin WebView2: abre Edge en modo app y cierra Lince cuando se cierra: al terminar el proceso de Edge, o (respaldo)
 /// cuando pasan 20 s sin ninguna conexión SSE después de haber tenido alguna.
+#[cfg(windows)]
 fn vigilar_ventana(est: &Compartido, url: &str, perfil: &Path) {
     let hijo = ventana::abrir(url, perfil);
     if let Some(mut h) = hijo {

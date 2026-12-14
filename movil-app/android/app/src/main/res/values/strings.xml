@@ -4,4 +4,7 @@
     <string name="title_activity_main">Lince</string>
     <string name="package_name">cl.lince.movil</string>
     <string name="custom_url_scheme">cl.lince.movil</string>
+    <string name="atajo_orden">Nueva orden</string>
+    <string name="atajo_codigo">Código</string>
+    <string name="atajo_agentes">Agentes</string>
 </resources>

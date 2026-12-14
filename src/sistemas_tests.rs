@@ -356,6 +356,17 @@ fn contar_orden_corta_en_el_tope_por_subagente() {
 }
 
 #[test]
+fn un_sistema_de_medios_admite_mas_ordenes() {
+    let mut s = Sistema { en_carpeta: true, ..Default::default() };
+    for _ in 0..MAX_ORDENES_MEDIOS {
+        s.contar_orden("ana").unwrap();
+    }
+    assert!(s.contar_orden("ana").unwrap_err().contains("60"));
+    assert!(contrato_texto(&s).contains("60/60") && contrato_texto(&s).contains("Trabajos largos"));
+    assert!(!contrato_texto(&Sistema::default()).contains("Trabajos largos"));
+}
+
+#[test]
 fn repetido_detiene_al_subagente() {
     let mut s = Sistema::default();
     assert!(!s.repetido("ana", "otra cosa"));

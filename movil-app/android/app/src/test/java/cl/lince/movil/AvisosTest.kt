@@ -12,8 +12,8 @@ import org.junit.Test
  * interruptores, con los mismos casos raros que puede mandar el servidor.
  */
 class AvisosTest {
-    private val abiertos = Avisos.Interruptores(termino = true, fallo = true, aprobacion = true)
-    private val cerrados = Avisos.Interruptores(termino = false, fallo = false, aprobacion = false)
+    private val abiertos = Avisos.Interruptores(termino = true, fallo = true, aprobacion = true, presupuesto = true)
+    private val cerrados = Avisos.Interruptores(termino = false, fallo = false, aprobacion = false, presupuesto = false)
 
     private fun aviso(tipo: String, ts: Long = 1_000) = Avisos.Evento(tipo, "Título", "Cuerpo", ts, null)
 
@@ -143,7 +143,7 @@ class AvisosTest {
 
     @Test
     fun `cada tipo respeta su interruptor`() {
-        val soloTermino = Avisos.Interruptores(termino = true, fallo = false, aprobacion = false)
+        val soloTermino = Avisos.Interruptores(termino = true, fallo = false, aprobacion = false, presupuesto = false)
         assertTrue(Avisos.debeAvisar(aviso("termino"), soloTermino))
         assertFalse(Avisos.debeAvisar(aviso("fallo"), soloTermino))
         assertFalse(Avisos.debeAvisar(aviso("aprobacion"), soloTermino))
@@ -163,5 +163,29 @@ class AvisosTest {
         assertNull(Avisos.tokenDeCookie("otra=1"))
         assertNull(Avisos.tokenDeCookie(""))
         assertNull(Avisos.tokenDeCookie(null))
+    }
+
+    // --------------------------------------------------------- botones y silencio
+    private fun sobre(s: String?, sesion: String? = "s1") = Avisos.Evento("aprobacion", "T", "C", 1, sesion, sobre = s)
+
+    @Test
+    fun cadaAvisoSoloPideLoSuyo() {
+        assertEquals("/api/movil/sistemas/ab12/aprobar" to "{\"confirmar\":true}", Avisos.pedido("APROBAR", sobre("entrega:ab12")))
+        assertEquals("/api/sesiones/s1/presupuesto/decidir" to "{\"seguir\":false}", Avisos.pedido("DETENER", sobre("presupuesto")))
+        assertEquals("/api/sesiones/s1/mensaje" to "{\"texto\":\"di \\\"hola\\\"\\u000aya\",\"modo\":\"guiar\"}", Avisos.pedido("RESPONDER", sobre("turno"), " di \"hola\"\nya "))
+        assertEquals(null, Avisos.pedido("APROBAR", sobre("sistema:ab12"))) // sin entrega por decidir
+        assertEquals(null, Avisos.pedido("APROBAR", sobre("entrega:../x")))
+        assertEquals(null, Avisos.pedido("RESPONDER", sobre("turno", "../x"), "hola"))
+        assertEquals(null, Avisos.pedido("RESPONDER", sobre("turno"), "  "))
+        assertEquals(listOf("PREGUNTAR_APROBAR", "PREGUNTAR_RECHAZAR"), Avisos.botones(sobre("entrega:ab12")))
+        assertEquals(emptyList<String>(), Avisos.botones(sobre(null)))
+        assertEquals("aviso=agente:revisor&sesion=s1", Avisos.ancla(sobre("agente:revisor")))
+    }
+
+    @Test
+    fun elSilencioCruzaLaMedianoche() {
+        assertEquals(listOf(0, 7, 22, 23), (0..23).filter { Avisos.enSilencio(it, 22, 8) }.filter { it in listOf(0, 7, 8, 12, 21, 22, 23) })
+        assertEquals(listOf(13, 14), (0..23).filter { Avisos.enSilencio(it, 13, 15) })
+        assertEquals(emptyList<Int>(), (0..23).filter { Avisos.enSilencio(it, 9, 9) })
     }
 }

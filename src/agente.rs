@@ -343,6 +343,18 @@ pub fn sensible(nombre: &str, permitidas: &[String]) -> bool {
     (n.ends_with("_API_KEY") || n.ends_with("_TOKEN") || n.contains("SECRET")) && !permitidas.iter().any(|p| p.eq_ignore_ascii_case(nombre))
 }
 
+/// Servidores de desarrollo y pruebas: en Linux (el servidor) las llaves llegan a Lince por el entorno (`claves.env`) y no
+/// son de esos procesos. En Windows se dejan: ahí Lince las guarda cifradas y lo que haya en el entorno es del usuario.
+pub fn sin_llaves(cmd: &mut tokio::process::Command) {
+    if cfg!(unix) {
+        for (nombre, _) in std::env::vars_os() {
+            if nombre.to_str().is_some_and(|n| sensible(n, &[])) {
+                cmd.env_remove(&nombre);
+            }
+        }
+    }
+}
+
 /// `opencode run` habla por defecto con un servidor de fondo que se queda con el entorno de quien lo arrancó primero: una llave
 /// cambiada después no le llega (401). Con `--standalone` usa un servidor propio que hereda el entorno de ESTA ejecución,
 /// así la llave de Configuración (o la variable de Windows) vale al instante. Solo si el agente declara llaves en `env_permitidas`.
@@ -414,6 +426,8 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
     if let Ok(exe) = std::env::current_exe() {
         cmd.env("LINCE_EXE", exe);
     }
+    #[cfg(unix)]
+    cmd.process_group(0); // grupo propio: `matar_arbol` mata el grupo entero
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
@@ -559,7 +573,10 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
         .await;
         hijo.wait().await
     };
-    let espera = tokio::time::timeout(Duration::from_secs(cfg.timeout_s), lectura).await;
+    let espera = match limite(cfg) {
+        Some(t) => tokio::time::timeout(t, lectura).await,
+        None => Ok(lectura.await),
+    };
     let estado_salida = match espera {
         Ok(r) => {
             arbol.0 = None; // terminó solo: lo que dejara corriendo no se toca
@@ -613,6 +630,11 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
     let ayuda = !denegados.is_empty();
     let codigo = status.code();
     Salida { ok: false, codigo, texto, sesion, motivo, ayuda, denegados, limite, sin_sesion, uso, cupo, ..Salida::default() }
+}
+
+/// Cuánto se espera al proceso. Claude Code trabaja sin límite (se detiene con «Cancelar»); solo el botón «Probar» (90 s o menos) lo corta.
+fn limite(cfg: &AgenteCfg) -> Option<Duration> {
+    (cfg.formato != Formato::ClaudeStream || cfg.timeout_s <= 90).then(|| Duration::from_secs(cfg.timeout_s))
 }
 
 /// El texto del director que se va mostrando: sin los bloques del protocolo y sin avisar en cada letra.
@@ -749,6 +771,15 @@ mod tests {
             timeout_s: 5,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn claude_code_no_tiene_limite_de_tiempo_y_los_demas_si() {
+        let con = |formato, timeout_s| limite(&AgenteCfg { timeout_s, ..cfg(&["x"], &[], formato) });
+        assert_eq!(con(Formato::ClaudeStream, 1200), None);
+        assert_eq!(con(Formato::ClaudeStream, 90), Some(Duration::from_secs(90)), "«Probar» sí se corta");
+        assert_eq!(con(Formato::AgyStream, 1200), Some(Duration::from_secs(1200)));
+        assert_eq!(con(Formato::Texto, 900), Some(Duration::from_secs(900)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Copia a una carpeta aparte SOLO lo permitido de un commit, la revisa y deja un repositorio git nuevo con un único commit.
+﻿# Copia a una carpeta aparte SOLO lo permitido de un commit, la revisa y deja un repositorio git nuevo con un único commit.
 # No crea nada en GitHub ni añade remotos: publicar es decisión tuya.
 #
 #   powershell -ExecutionPolicy Bypass -File herramientas\exportar-publico.ps1 -NombreAutor "Tu Nombre" [-Destino D:\lince-publico] [-Commit HEAD]
@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # LISTA BLANCA: lo que no está aquí no sale (.equipo, docs, memoria, lince.toml, capturas, claude-aislado.json…).
-$permitido = @('src', 'ui', 'tests', 'movil-app', 'assets', 'agentes', 'instalador', 'herramientas', 'docs/media',
+$permitido = @('src', 'ui', 'tests', 'movil-app', 'assets', 'agentes', 'instalador', 'servidor', 'herramientas', 'docs/media',
     'Cargo.toml', 'Cargo.lock', 'build.rs', 'README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'lince.ejemplo.toml', 'claude-aislado.ejemplo.json')
 
 $Destino = [IO.Path]::GetFullPath($Destino)

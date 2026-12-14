@@ -157,7 +157,7 @@ export async function abrirConfig(ctx) {
     };
     return h('div', {class: 'cfg-editor'},
       h('div', {class: 'cfg-fila'}, campo('Nombre corto', nombre), campo('Etiqueta (para precios y vista)', etq)),
-      h('div', {class: 'cfg-fila'}, campo('Nivel de costo', costo), campo('Color', col.el), campo('Timeout (s)', tim)),
+      h('div', {class: 'cfg-fila'}, campo('Nivel de costo', costo), campo('Color', col.el), campo('Timeout (s; Claude Code no tiene)', tim)),
       h('div', {class: 'cfg-fila'}, dir.el, ed.el, term.el),
       h('div', {class: 'cfg-fila'}, campo('Entrada', ent), campo('Formato', fmt)),
       campo('Variables de entorno / llaves permitidas (separadas por coma)', envs),
@@ -308,7 +308,7 @@ export async function abrirConfig(ctx) {
       res.textContent = d.ok ? `✓ ${d.ms} ms · ${recortar(d.texto, 300)}` : `✗ ${d.ms} ms · ${recortar(d.motivo || d.texto, 400)}`;
     };
     return h('div', {class: 'cfg-editor'},
-      h('div', {class: 'cfg-fila'}, campo('Nombre del puesto', nombre), campo('Color', col.el), campo('Timeout (s)', tim)),
+      h('div', {class: 'cfg-fila'}, campo('Nombre del puesto', nombre), campo('Color', col.el), campo('Timeout (s; Claude Code no tiene)', tim)),
       h('div', {class: 'cfg-fila'}, campo('Modelo asignado', modSel), campo('Respaldo automático (si falla o sin cuota)', respSel)),
       campo('Rol (qué tareas recibe del Director)', rol),
       esDir ? '' : campo('Prompt propio del puesto (opcional)', promptPuesto),
@@ -904,9 +904,17 @@ export async function abrirConfig(ctx) {
           if (quedan % 3 === 0) { const n = await (await fetch('/api/movil/estado')).json(); if (n.dispositivos.length > antes) { clearInterval(tic); avisar('Dispositivo vinculado.'); pintarMovil(n); } }
         }, 1000);
       };
+      const editarDe = x => {
+        const c = chk('Editar código desde este teléfono', x.editar);
+        c.i.addEventListener('change', async () => {
+          const n = await pedirMovil('PUT', `/api/movil/dispositivos/${x.id}/editar`, {permitir: c.i.checked});
+          if (n) { avisar(c.i.checked ? 'Ese teléfono ya puede guardar cambios.' : 'Ese teléfono queda en solo lectura.'); pintarMovil(n); } else c.i.checked = !c.i.checked;
+        });
+        return c.el;
+      };
       const lista = d.dispositivos.length ? d.dispositivos.map(x => h('div', {class: 'cfg-disp'},
         h('span', {}, h('b', {text: x.nombre}), h('small', {text: `${x.modelo || 'sin modelo'} · vinculado ${fecha(x.creado)} · visto ${fecha(x.visto)}`})),
-        btn('Revocar', async () => {
+        editarDe(x), btn('Revocar', async () => {
           if (!(await confirmar('Revocar dispositivo', `«${x.nombre}» dejará de poder entrar a Lince.`, 'Revocar'))) return;
           pintarMovil(await pedirMovil('DELETE', '/api/movil/dispositivos/' + x.id));
         }, 'peq'))) : [h('p', {class: 'cfg-nota', text: 'Ningún dispositivo vinculado.'})];

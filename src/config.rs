@@ -26,11 +26,13 @@ pub struct Servidor {
     pub puerto: u16,
     pub max_rondas: u32,
     pub max_chars_resultado: usize,
+    /// Alias SSH del servidor con Lince (botón «Servidor»). Vacío: el botón explica cómo configurarlo.
+    pub remoto_ssh: Option<String>,
 }
 
 impl Default for Servidor {
     fn default() -> Self {
-        Self { puerto: 7878, max_rondas: 6, max_chars_resultado: 4000 }
+        Self { puerto: 7878, max_rondas: 6, max_chars_resultado: 4000, remoto_ssh: None }
     }
 }
 

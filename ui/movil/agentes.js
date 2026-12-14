@@ -77,7 +77,8 @@ export function crearAgentes(d) {
     const barra = f === null ? null : h('div', {class: 'barrita'}, (() => { const i = h('i', {'data-n': f > 0.9 ? 'berm' : f > 0.7 ? 'ambar' : 'ok'}); i.style.width = `${Math.round(f * 100)}%`; return i; })());
     return h('button', {class: 'tarjeta-sis', type: 'button', onclick: () => abrirFicha(s.id)},
       h('header', {}, h('b', {text: s.nombre}), chip(s.estado)),
-      h('small', {text: [s.rol, gasto(s)].filter(Boolean).join(' · ')}),
+      s.rol ? h('p', {class: 'rol', text: d.recortar(s.rol, 110)}) : null,
+      gasto(s) ? h('small', {text: gasto(s)}) : null,
       barra,
       s.ultimo ? h('p', {class: 'ultimo', text: d.recortar(s.ultimo, 140)}) : null);
   }

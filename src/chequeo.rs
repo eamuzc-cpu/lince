@@ -110,7 +110,7 @@ pub async fn revisar(est: &Compartido, s: &Sistema) -> Value {
         });
     }
     let p = s.presupuesto.unwrap_or(crate::sistemas::DEFECTO);
-    let corto = medios && p.minutos < importados::DE_MEDIOS.minutos;
+    let corto = medios && p.minutos < 240;
     items.push(item("Presupuesto", true, corto, format!("{} rondas · {} k tokens · {} min por tarea", p.turnos, p.tokens / 1000, p.minutos), if corto { "producir video toma horas: amplíalo a 240 min" } else { "" }));
     let ok = items.iter().all(|i| i["ok"] == true);
     json!({"ok": ok, "modo": if s.en_carpeta { "carpeta" } else { "copia" }, "items": items})

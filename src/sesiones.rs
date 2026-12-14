@@ -253,16 +253,17 @@ impl Sesion {
     pub fn estado(&self, agente: &str, estado: &str) {
         self.bus.emitir(json!({"t":"estado","agente":agente,"estado":estado}));
         match estado {
-            "fallo" => self.avisar_movil("fallo", "Un agente falló", agente),
-            "necesita_ayuda" => self.avisar_movil("aprobacion", "Un agente te necesita", agente),
+            "fallo" => self.avisar_movil("fallo", "Un agente falló", agente, &format!("agente:{agente}")),
+            "necesita_ayuda" => self.avisar_movil("aprobacion", "Un agente te necesita", agente, &format!("agente:{agente}")),
             _ => {}
         }
     }
 
-    /// Notificación para el teléfono vinculado (`termino`, `fallo` o `aprobacion`); la app decide cuáles muestra.
-    pub fn avisar_movil(&self, tipo: &str, titulo: &str, detalle: &str) {
+    /// Notificación para el teléfono vinculado (`termino`, `fallo`, `aprobacion` o `presupuesto`); la app decide cuáles muestra.
+    /// `sobre` dice qué abre y qué botones lleva: `turno`, `presupuesto`, `agente:<id>`, `sistema:<id>` o `entrega:<id>` (por decidir).
+    pub fn avisar_movil(&self, tipo: &str, titulo: &str, detalle: &str, sobre: &str) {
         let cuerpo = format!("{detalle} · {}", self.nombre());
-        self.bus.emitir(json!({"t":"aviso_movil","tipo":tipo,"titulo":titulo,"cuerpo":cuerpo}));
+        self.bus.emitir(json!({"t":"aviso_movil","tipo":tipo,"titulo":titulo,"cuerpo":cuerpo,"sobre":sobre}));
     }
 
     pub fn log(&self, agente: &str, texto: &str) {
@@ -398,6 +399,7 @@ mod tests {
         let avisos: Vec<serde_json::Value> = std::iter::from_fn(|| rx.try_recv().ok()).filter(|e| e["t"] == "aviso_movil").collect();
         assert_eq!(avisos.iter().map(|e| e["tipo"].as_str().unwrap()).collect::<Vec<_>>(), ["fallo", "aprobacion"]);
         assert_eq!(avisos[0]["cuerpo"], "revisor · Tienda");
+        assert_eq!(avisos[0]["sobre"], "agente:revisor");
         assert!(s.bus.suscribir().0.iter().all(|e| e["t"] != "aviso_movil"));
     }
 

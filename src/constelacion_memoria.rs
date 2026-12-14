@@ -463,10 +463,10 @@ mod tests {
             ".env", ".env.local", "CLAVE.PEM", "server.Key", "ID_RSA", "id_rsa.pub", "ID_Ed25519", "id_ed25519.pub",
             ".netrc", ".NPMRC", ".pypirc", "secrets.yaml", "SECRETS", "algo.kdbx", "KDBX.KDBX",
         ] {
-            assert!(prohibido(Path::new(&format!("C:\\x\\{nombre}"))), "{nombre} debería estar prohibido");
+            assert!(prohibido(&Path::new("x").join(nombre)), "{nombre} debería estar prohibido");
         }
         for nombre in ["environment.md", "notas.md", "settings.md", "mis-tokens.md","keychain.md", "secreto.md", "entorno.md"] {
-            assert!(!prohibido(Path::new(&format!("C:\\x\\{nombre}"))), "{nombre} no debería estar prohibido");
+            assert!(!prohibido(&Path::new("x").join(nombre)), "{nombre} no debería estar prohibido");
         }
     }
 

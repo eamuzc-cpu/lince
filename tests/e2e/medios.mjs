@@ -112,13 +112,24 @@ try {
   assert.equal(s.importado.agente, 'director-falso');
   assert.deepEqual(s.equipo.map(e => [e.id, e.escribe]), [['director-falso-obrero', true], ['revisor-falso', false]]);
   assert.equal(s.en_carpeta, true);
-  assert.equal(s.presupuesto.minutos, 240);
+  assert.equal(s.presupuesto.minutos, 2880);
   console.log('ok · importado desde su flujo real');
 
   const c = (await api('GET', `/api/sistemas/${s.id}/chequeo`)).json();
   assert.equal(c.ok, true, JSON.stringify(c));
   assert.equal(c.modo, 'carpeta');
   console.log('ok · chequeo previo');
+
+  // Conectar un MCP registrado a un sistema ya importado: lo recibe quien produce, no el revisor.
+  mkdirSync(join(orq, 'mcp'), {recursive: true});
+  writeFileSync(join(orq, 'mcp', 'estudio-beta.json'), JSON.stringify({mcpServers: {'estudio-beta': {type: 'stdio', command: 'no-existe', args: []}}}));
+  assert.notEqual((await api('PUT', `/api/sistemas/${s.id}`, {usar_mcp: ['inventado']})).estado, 200, 'uno sin registrar se rechaza');
+  const conecta = await api('PUT', `/api/sistemas/${s.id}`, {usar_mcp: ['estudio-beta']});
+  assert.equal(conecta.estado, 200, conecta.texto);
+  assert.deepEqual((await sistema()).equipo.map(e => e.mcp), [['estudio-beta'], []]);
+  assert.equal((await api('PUT', `/api/sistemas/${s.id}`, {usar_mcp: []})).estado, 200);
+  assert.equal((await api('POST', '/api/estudio')).estado, 404, 'sin Estudio instalado no abre nada');
+  console.log('ok · MCP nuevo solo para quien produce');
 
   let t0 = Date.now();
   assert.equal((await api('POST', `/api/sistemas/${s.id}/lanzar`, {})).estado, 200);

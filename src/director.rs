@@ -583,7 +583,9 @@ async fn permiso_presupuesto(est: &Estado, ses: &Sesion, dir_id: &str) -> bool {
         }
         let (tx, rx) = tokio::sync::oneshot::channel();
         *ses.pausa.lock().unwrap_or_else(PoisonError::into_inner) = Some(tx);
-        ses.estado(dir_id, "necesita_ayuda");
+        // Sin `ses.estado`: avisaría «un agente te necesita», y lo que hace falta es decidir el presupuesto.
+        ses.bus.emitir(json!({"t":"estado","agente":dir_id,"estado":"necesita_ayuda"}));
+        ses.avisar_movil("aprobacion", "Se agotó el presupuesto", "¿Ampliar y seguir, o detener?", "presupuesto");
         ses.bus.emitir(json!({"t":"presupuesto_pausa","gasto":gasto::resumen(est, ses),"tarea":tarea && !pestana}));
         let seguir = rx.await.unwrap_or(false);
         ses.bus.emitir(json!({"t":"presupuesto_decidido","seguir":seguir}));
@@ -1495,7 +1497,7 @@ pub(crate) async fn turno(est: &Arc<Estado>, ses: &Arc<Sesion>, pedido: Pedido, 
         if p.ordenes.is_empty() {
             if avisos.is_empty() || ronda >= max_rondas {
                 if sistema.is_none() {
-                    ses.avisar_movil("termino", "Lince terminó", &recortar(&r.texto, 160));
+                    ses.avisar_movil("termino", "Lince terminó", &recortar(&r.texto, 160), "turno");
                 }
                 return;
             }

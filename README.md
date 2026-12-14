@@ -173,6 +173,8 @@ Políticas de privacidad: [Anthropic (Claude)](https://www.anthropic.com/legal/p
 
 Además: vista previa de tu proyecto dentro de la app, puntos de restauración en git y seguimiento desde el teléfono por Tailscale.
 
+**Lince en tu servidor** (opcional): una copia en un contenedor aislado de tu propio servidor Linux sigue trabajando con el PC apagado. La abres desde el botón «Servidor» de la barra (por un túnel SSH, sin abrir puertos) o desde el teléfono, y lo que crea vuelve solo a tu PC. Guía en [servidor/LEEME.md](servidor/LEEME.md).
+
 <details>
 <summary><strong>Más capturas</strong></summary>
 
@@ -276,7 +278,7 @@ MIT: ver [LICENSE](LICENSE). Copyright (c) 2026 Esteban A. Muñoz Cáceres y col
 
 El entorno de programación incluye [Monaco Editor](https://github.com/microsoft/monaco-editor), [Prettier](https://prettier.io), [Ruff](https://github.com/astral-sh/ruff), [emmet-monaco-es](https://github.com/troy351/emmet-monaco-es) y [xterm.js](https://xtermjs.org), todos con licencia MIT; cada una está junto a su código en `ui/vendor`.
 
-El [video de presentación](docs/media/lince-promo.mp4) usa datos ficticios y una narración sintética hecha con OmniVoice (CC BY-NC 4.0): el video no está cubierto por la licencia MIT y no admite uso comercial.
+El [video de presentación](docs/media/lince-promo.mp4) usa datos ficticios y una narración sintética hecha con OmniVoice (licencia Creative Commons BY-NC 4.0): el video no está cubierto por la licencia MIT y no admite uso comercial.
 
 El fondo estrellado usa la panorámica de la Vía Láctea de ESO/S. Brunier (Creative Commons Atribución 4.0), reducida y muy difuminada: ver [assets/espacio/LICENCIAS.md](assets/espacio/LICENCIAS.md).
 

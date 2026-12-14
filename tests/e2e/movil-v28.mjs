@@ -160,7 +160,7 @@ try {
   await dormir(1300);
   const cH = await pag.evaluate(() => window.__escena.camara());
   console.log('# distancias: principal', dist(c0).toFixed(0), 'todos', dist(cT).toFixed(0), 'hijo', dist(cH).toFixed(0), JSON.stringify(cH.t.map(v => Math.round(v))));
-  assert.ok(dist(cH) < 55, `tocar un sistema vuela la cámara hasta él (a ${dist(cH).toFixed(0)} u)`);
+  assert.ok(dist(cH) < dist(cT) / 4 && Math.hypot(...cH.t) > 1000, `tocar un sistema vuela la cámara hasta él (a ${dist(cH).toFixed(0)} u)`);
   await pag.screenshot({path: join(capturas, 'captura-v28-escena.png')});
   await pag.click('.chip-enc:has-text("Principal")');
   await esperar(async () => (await pag.evaluate(() => window.__escena.camara())).modo === 'principal');

@@ -47,8 +47,10 @@ pub fn resolver_en(programa: &str, path: &str, var: &dyn Fn(&str) -> Option<Stri
 pub fn resolver_programa(programa: &str) -> PathBuf {
     if cfg!(windows) {
         resolver_en(programa, &std::env::var("PATH").unwrap_or_default(), &|n| std::env::var(n).ok())
-    } else {
+    } else if programa.contains('/') {
         PathBuf::from(programa)
+    } else {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).map(|d| d.join(programa)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(programa))
     }
 }
 

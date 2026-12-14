@@ -1,9 +1,10 @@
-﻿// E2E v26: importar «agente-beta» (instalado en un HOME falso, con CLIs falsas), verlo nacer en LA MISMA escena de Órbitas con
+// E2E v26: importar «agente-beta» (instalado en un HOME falso, con CLIs falsas), verlo nacer en LA MISMA escena de Órbitas con
 // sus subagentes y MCP, encargarle tareas, y que el Director principal lo reconforme. Deja las capturas en .equipo/.
 //
 //   node tests/e2e/importados.mjs     Variables: LINCE_EXE (por defecto target/debug/lince.exe)
 import {spawn, execFileSync} from 'node:child_process';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
 import {tmpdir} from 'node:os';
 import {dirname, join, resolve} from 'node:path';
@@ -27,6 +28,7 @@ const SECRETO = ['valor', 'inventado', 'del', 'mcp'].join('-'); // no es una lla
 const escribir = (ruta, texto) => { mkdirSync(dirname(ruta), {recursive: true}); writeFileSync(ruta, texto); };
 for (const d of [orq, proyecto, join(tmp, 'local'), join(tmp, 'temp')]) mkdirSync(d, {recursive: true});
 escribir(join(proyecto, 'guion.md'), '# guion\n');
+escribir(join(proyecto, 'estudio-video', 'Estudio en Lince.lnk'), '');
 const git = (...a) => execFileSync('git', ['-C', proyecto, '-c', 'user.name=t', '-c', 'user.email=t@local', ...a], {stdio: 'pipe'});
 git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'base');
 
@@ -37,7 +39,7 @@ escribir(join(claude, 'agente-beta.md'), agente('agente-beta', 'Produce los vide
 escribir(join(claude, 'beta-revisor.md'), '---\nname: beta-revisor\ndescription: Revisa los videos de Beta.\ntools: Read, Grep\n---\nRevisas sin arreglar.\n');
 for (const [n, d] of [['agente-beta', 'Produce videos.'], ['beta-revisor', 'Revisa.'], ['comfyui-studio', 'Opera ComfyUI.']]) escribir(join(plugin, 'agents', `${n}.md`), agente(n, d));
 escribir(join(plugin, 'skills', 'beta-motion', 'SKILL.md'), '# motion\n');
-escribir(join(plugin, 'mcp_config.json'), JSON.stringify({mcpServers: Object.fromEntries(['comfyui', 'earshot', 'obsidian', 'stocky'].map(n => [n, {command: process.execPath, env: {TOKEN: SECRETO}}]))}));
+escribir(join(plugin, 'mcp_config.json'), JSON.stringify({mcpServers: Object.fromEntries(['comfyui', 'earshot', 'estudio-beta', 'obsidian', 'stocky'].map(n => [n, {command: process.execPath, env: {TOKEN: SECRETO}}]))}));
 
 const falso = join(tmp, 'falso.mjs');
 writeFileSync(falso, `
@@ -88,7 +90,7 @@ try {
   await hasta('servidor', async () => { try { return (await fetch(URL_ + '/api/agentes')).ok; } catch { return false; } });
   const lista = await api('GET', '/api/importables');
   const imp = lista.json().agentes[0];
-  assert.deepEqual([imp.nombre, imp.subagentes.map(s => s.nombre), imp.mcp, imp.claude, imp.agy], ['agente-beta', ['beta-revisor', 'comfyui-studio'], ['comfyui', 'earshot', 'obsidian', 'stocky'], true, true]);
+  assert.deepEqual([imp.nombre, imp.subagentes.map(s => s.nombre), imp.mcp, imp.claude, imp.agy], ['agente-beta', ['beta-revisor', 'comfyui-studio'], ['comfyui', 'earshot', 'estudio-beta', 'obsidian', 'stocky'], true, true]);
   assert.ok(!lista.texto.includes(SECRETO), 'del mcp_config solo salen los nombres');
 
   nav = await chromium.launch({executablePath: navegador, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist']});
@@ -104,7 +106,7 @@ try {
     };
   });
   pag = await ctx.newPage();
-  await pag.addInitScript(() => localStorage.setItem('lince.sistemas-abiertos', '{"*":true}')); // v29: tarjetas de Sistemas desplegadas
+  await pag.addInitScript(() => { try { localStorage.setItem('lince.sistemas-abiertos', '{"*":true}'); } catch { /* página de error del Estudio */ } }); // v29: tarjetas de Sistemas desplegadas
   const errores = [];
   pag.on('pageerror', e => errores.push(e.message));
   await pag.goto(URL_);
@@ -121,22 +123,17 @@ try {
   const tarjeta = pag.locator('.ag-sis', {hasText: 'agente-beta'});
   await tarjeta.waitFor();
   await hasta('planeta estéril', async () => (await diag()).sistemas === 1 && (await diag()).nacidos === 0);
+  const hubbles = () => pag.evaluate(() => window.__lince.M.hijos.hubbles().map(t => t.userData.estudio));
+  assert.deepEqual(await hubbles(), ['beta'], 'el Hubble ya rodea al planeta sin lanzar');
+  assert.ok(await pag.locator('#btn-estudio').isHidden(), 'con el Hubble en órbita sobra el botón');
 
-  // Lanzar: se arma en el principal, cuenta atrás, viaje y el planeta se convierte en su director.
-  await tarjeta.locator('button:has-text("Lanzar")').click();
-  await pag.waitForSelector('.lz-hud', {timeout: 30000});
-  for (let i = 0; i < 8; i++) {
-    const f = await pag.evaluate(() => window.__lince.M.lanzamiento?.fase());
-    if (!f || f === 'birth') break;
-    await dormir(f === 'countdown' ? 1500 : 900);
-    if (f === 'countdown') await captura('b-cuenta');
-    if (f === 'cruise') await captura('c-persecucion');
-    await pag.click('.lz-hud button:has-text("Saltar fase")');
-  }
-  await hasta('nace al llegar', async () => (await diag()).nacidos === 1);
-  if (await pag.$('.lz-hud')) { await dormir(1500); await pag.click('.lz-hud button:has-text("Saltar todo")'); }
+  // Un importado no muestra «Lanzar» (nace con su primera tarea; la animación la prueba `sistemas.mjs`): aquí nace por la API.
+  assert.equal((await api('POST', `/api/sistemas/${(await beta()).id}/lanzar`, {})).estado, 200);
+  await hasta('nace', async () => (await diag()).nacidos === 1);
+  assert.deepEqual(await hubbles(), ['beta'], 'y el Hubble sigue con él');
+  await pag.click('.ag-nom:has-text("agente-beta")');
   await vista('hijo');
-  assert.deepEqual([(await diag()).subs, (await diag()).mcp], [2, 4], 'sus 2 subagentes y 4 MCP');
+  assert.deepEqual([(await diag()).subs, (await diag()).mcp], [2, 5], 'sus 2 subagentes y 5 MCP');
   assert.equal((await beta()).fase, 'listo');
   assert.ok(!existsSync(join(tmp, 'recibido.log')) || !recibido().includes('Eres el director del sistema'), 'nacer no gasta nada');
   assert.equal(await pag.evaluate(() => window.__webgl), 1, 'un solo lienzo WebGL');
@@ -186,6 +183,58 @@ try {
   assert.ok(nuevo.includes('propones el arreglo') && nuevo.startsWith('---\nname: beta-revisor') && nuevo.includes('tools: Read, Grep'), 'cambia el texto, no sus permisos');
   await tarjeta.locator('button:has-text("Deshacer «beta-revisor»")').click();
   await hasta('deshecho', () => readFileSync(revisor, 'utf8') === antes);
+
+  // El Hubble: no choca con nada en ninguna fase. Con equipos de 2 a 7 agentes, en reposo y trabajando, se mueve la
+  // escena de verdad y se mide de superficie a superficie con los radios reales de cada modelo.
+  const aire = await pag.evaluate(async id => {
+    const {M} = window.__lince, n = M.hijos.nodo(id), V = n.centro.constructor, cuadro = M.hijos.cuadro;
+    const radio = obj => { // la esfera que encierra sus mallas, desde su posición
+      obj.updateWorldMatrix(true, true); const c = obj.getWorldPosition(new V()), p = new V(); let r = 0;
+      obj.traverse(o => { if (!(o.isMesh || o.isLine) || o.material?.visible === false || !o.geometry.attributes.position) return;
+        const q = o.geometry.attributes.position; for (let i = 0; i < q.count; i++) r = Math.max(r, p.fromBufferAttribute(q, i).applyMatrix4(o.matrixWorld).distanceTo(c)); });
+      return r;
+    };
+    const rH = radio(n.hubble.raiz), min = {}, a = new V(), b = new V();
+    for (let equipo = n.sol.nodos.size; equipo <= 7; equipo++) {
+      if (n.sol.nodos.size < equipo) n.sol.agregar({id: 'x' + equipo, nombre: 'x' + equipo, modelo: 'falso-dir', color: '#ffffff', critico: false});
+      n.sol.nodos.forEach(nd => { nd.nace = null; nd.tam = 1.4; });
+      const cuerpos = [['núcleo', n.sol.nucleo.mesh.parent, 42 * 1.1], ['nave', n.nave.raiz, radio(n.nave.raiz)], ...n.lunas.map(l => ['luna', l.mesh, 4.5 * 2.8]), ...[...n.sol.nodos.values()].map(nd => ['agente', nd.mesh, nd.radio * 1.4 * 1.17])];
+      for (const trabaja of [false, true]) {
+      n.sol.nodos.forEach(nd => { nd.estado = trabaja ? 'trabajando' : 'inactivo'; });
+      for (let i = 0, t = M.t; i < 1500; i++) {
+        cuadro(t += .37, .37, {vel: 1, ancho: 1400, alto: 880}); n.hubble.eje.getWorldPosition(a);
+        for (const [k, o, r] of cuerpos) min[k] = Math.min(min[k] ?? 1e9, a.distanceTo(o.getWorldPosition(b)) - rH - r);
+          min.rocas = Math.min(min.rocas ?? 1e9, a.y - n.centro.y - 8 - 9 - rH); // las rocas en espera: a ±8 de altura, hasta 9 de tamaño
+        }
+      }
+    }
+    n.sol.nodos.forEach((nd, k) => { nd.estado = 'inactivo'; if (k[0] === 'x') n.sol.quitar(k); });
+    return {rH, ...min};
+  }, s.id);
+  console.log('aire del Hubble', JSON.stringify(aire));
+  assert.ok(aire.rH <= 16.05, 'el modelo cabe en su esfera');
+  for (const [k, v] of Object.entries(aire)) assert.ok(v > 3, `el Hubble pasa demasiado cerca: ${k} ${v}`);
+
+  // Tocarlo (el modelo o su etiqueta) abre el Estudio en ese agente, en una sola pestaña.
+  const estudio = createServer((_, r) => r.end('estudio')).on('error', () => {}).listen(48780, '127.0.0.1'); // si ya corre el de verdad, sirve ese
+  await pag.click('button.d-tab[aria-label="Sistemas"]'); await vista('global');
+  await pag.click('.ag-nom:has-text("agente-beta")'); await vista('hijo');
+  await hasta('el Hubble vuelve a su órbita', () => pag.evaluate(id => { const n = window.__lince.M.hijos.nodo(id); return n.sol.nodos.size === 2 && n.hubble.r < 260; }, s.id));
+  await captura('g-hubble');
+  const abrio = 'iframe.doc-web[src="http://127.0.0.1:48780/#beta"]';
+  const sitio = () => pag.evaluate(() => { // dónde se ve el modelo
+    const {M} = window.__lince, t = M.hijos.hubbles()[0], lienzo = M.renderer.domElement, r = lienzo.getBoundingClientRect(), p = t.getWorldPosition(M.camara.position.clone()).project(M.camara);
+    return [r.left + (p.x + 1) / 2 * r.width, r.top + (1 - p.y) / 2 * r.height];
+  });
+  await hasta('el Hubble abre el Estudio', async () => { // se reintenta: la etiqueta de un agente puede estar pasando por delante
+    await pag.mouse.click(...await sitio()); await dormir(1200);
+    return await pag.locator(abrio).count() === 1;
+  });
+  await pag.click('#tabs .tab');
+  await pag.locator('.hubble-et').dispatchEvent('click');
+  await pag.waitForSelector('#docs:not([hidden])');
+  assert.equal(await pag.locator(abrio).count(), 1, 'una sola pestaña del Estudio');
+  await pag.click('#tabs-doc .tab.doc .x'); estudio.close();
 
   // Un clic en el mapa sobre un orbe del hijo nunca abre el inspector del principal.
   assert.equal(await pag.locator('#nb-guionista').count(), 0, 'los orbes del hijo no pisan los ids del principal');

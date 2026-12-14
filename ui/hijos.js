@@ -7,6 +7,12 @@ import {crearSondas} from '/sonda.js';
 const FASES = {propuesto: 'por lanzar', corriendo: 'trabajando', listo: 'listo', pausado: 'en pausa', interrumpido: 'interrumpido',
   espera: 'espera tu aprobación', cumplido: 'cumplido', rechazado: 'rechazado', apagado: 'apagado', error: 'error', archivado: 'archivado'};
 const COLOR_HIJO = 0x7C4DFF, BRILLO_HIJO = 0xcbb8ff;
+/* El Hubble (abre el Estudio de video) rodea el sistema por fuera de todo: la nave (86 + 20), el agente más lejano con su tamaño
+   máximo (17) y, en altura, las rocas en espera (hasta 17, ver `asteroides.js`). Si cambian esas órbitas, `importados.mjs` avisa. */
+const HUBBLE = {vel: .1, cuerpo: 16, alto: 50};
+const radioHubble = n => Math.max(106, ...[...(n.sol?.nodos.values() ?? [])].map(nd => nd.r + 17)) + HUBBLE.cuerpo + 8;
+/** El agente del Estudio de un sistema («estudio-beta» → «beta»), o null si no lo usa. */
+const agenteEstudio = s => s.importado?.mcp?.find(m => m.startsWith('estudio-'))?.slice(8) ?? null;
 const TENUE = new Set(['pausado', 'interrumpido', 'apagado', 'cumplido', 'rechazado']);
 const PALETA = ['#2CE6F5', '#4A8DFF', '#9AD17B', '#E0C36B', '#C89BE0', '#4CC9B0'];
 const DETALLE = 1600; // más lejos que esto, LOD: solo el núcleo con su nombre
@@ -50,6 +56,33 @@ export function crearHijos(ctx) {
         if (!quieto) nave.rotor.rotation.x = t * 2.1;
       },
       liberar() { raiz.traverse(o => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose(); }); glow.dispose(); raiz.removeFromParent(); }};
+  }
+
+  /** Pone o quita el Hubble según el sistema tenga o no el MCP del Estudio. */
+  function hubbleAlDia(n, s) {
+    const agente = ctx.estudio ? agenteEstudio(s) : null; // en el teléfono no: el Estudio solo se abre en este PC
+    if (n.hubble?.agente === agente || (!n.hubble && !agente)) return;
+    quitarHubble(n);
+    if (!agente) return;
+    const raiz = (sondas ??= crearSondas(THREE)).hubble();
+    const toque = new THREE.Mesh(new THREE.SphereGeometry(HUBBLE.cuerpo, 12, 8), new THREE.MeshBasicMaterial({visible: false}));
+    toque.userData.estudio = agente;
+    const el = h('button', {class: 'hubble-et', type: 'button', text: 'Estudio', title: `Abrir el Estudio de video de ${s.nombre}`}), lab = new CSS2DObject(el);
+    el.addEventListener('click', () => ctx.estudio(agente));
+    lab.position.set(0, HUBBLE.cuerpo + 1, 0); lab.center.set(.5, 1);
+    const eje = new THREE.Group(); eje.add(raiz, toque, lab); (n.sol ?? n.esteril).grupo.add(eje);
+    n.hubble = {agente, eje, raiz, toque, el, a: [...s.id].reduce((x, c) => x + c.charCodeAt(0), 0) % 63 / 10};
+    n.hubble.r = radioHubble(n); moverHubble(n, 0);
+  }
+  function moverHubble(n, dt) {
+    const b = n.hubble; if (!reducir()) b.a += dt * HUBBLE.vel;
+    b.r += (radioHubble(n) - b.r) * (reducir() ? 1 : Math.min(1, dt * 6)); // equipo nuevo: se aparta antes de que el agente llegue a su órbita
+    b.eje.position.set(Math.cos(b.a) * b.r, HUBBLE.alto, Math.sin(b.a) * b.r);
+    b.raiz.rotation.set(-.3, -b.a, .35); // la boca hacia donde avanza, algo levantada
+  }
+  function quitarHubble(n) {
+    const b = n.hubble; if (!b) return;
+    b.el.remove(); b.toque.geometry.dispose(); b.toque.material.dispose(); b.eje.removeFromParent(); n.hubble = null; // el modelo es compartido
   }
 
   function etiqueta(s, sub, esDir) {
@@ -105,7 +138,7 @@ export function crearHijos(ctx) {
   const firma = s => s.equipo.map(e => `${e.id}:${e.modelo}`).join('|') + '#' + (s.importado?.mcp ?? []).join(',');
 
   function destruir(n) {
-    ctx.asteroides?.quitar(`h-${n.s.id}`);
+    ctx.asteroides?.quitar(`h-${n.s.id}`); quitarHubble(n);
     n.esteril?.destruir();
     if (n.sol) { for (const l of n.lunas) l.el.remove(); n.sol.destruir(); }
     n.nave?.liberar?.();
@@ -144,6 +177,7 @@ export function crearHijos(ctx) {
   }
 
   function pintarEstado(n, s) {
+    hubbleAlDia(n, s);
     const el = (n.sol?.nucleo.label ?? n.esteril.label);
     el.querySelector('.ne').textContent = FASES[s.fase] ?? s.fase;
     el.querySelector('.nm').textContent = ctx.nombreModelo(s.modelo);
@@ -274,8 +308,12 @@ export function crearHijos(ctx) {
         if (k >= 1) { destruir(n); hijos.delete(id); }
         continue;
       }
-      if (!n.sol) { if (!reducir()) n.esteril.mesh.rotation.y += dt * .05; continue; }
       const d = camera.position.distanceTo(n.centro), detalle = d < DETALLE;
+      if (n.hubble) { // no estorba al lanzamiento: aparece cuando la nave ya quedó en su órbita
+        n.hubble.eje.visible = !n.reservado && n.nave?.raiz.visible !== false; n.hubble.el.hidden = !detalle;
+        moverHubble(n, dt * vista.vel);
+      }
+      if (!n.sol) { if (!reducir()) n.esteril.mesh.rotation.y += dt * .05; continue; }
       if (detalle !== n.detalle) {
         n.detalle = detalle;
         n.sol.nodos.forEach(nd => nd.label.classList.toggle('lod', !detalle));
@@ -333,6 +371,8 @@ export function crearHijos(ctx) {
     grupo, actualizar, evento, cuadro, pulsoEnlace,
     /** Las esferas de clic de las sondas en órbita (cada una con `userData.entrega` = id del sistema). */
     sondasEnOrbita: () => [...orbitando.values()].map(o => o.toque),
+    /** Las esferas de clic de los Hubble a la vista (`userData.estudio` = agente del Estudio). */
+    hubbles: () => [...hijos.values()].flatMap(n => n.hubble?.eje.visible ? [n.hubble.toque] : []),
     /** Mientras se anima su creación, sigue siendo el planeta estéril. */
     reservar(id, si = true) { const n = hijos.get(id); if (n) n.reservado = si; },
     /** La cápsula llegó: el planeta se convierte en el director y nacen sus subagentes. */

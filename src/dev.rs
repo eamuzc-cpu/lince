@@ -140,8 +140,12 @@ pub(crate) fn matar_arbol(pid: Option<u32>) {
         // Si el proceso ya había terminado, taskkill falla y no hay nada que hacer.
         let _ = c.status();
     }
-    #[cfg(not(windows))]
-    let _ = pid;
+    // El hijo nace en su propio grupo (`process_group(0)`): el número negativo alcanza a todos los que colgaron de él.
+    // Por `sh` porque `kill` como programa no está en todas las imágenes de Linux.
+    #[cfg(unix)]
+    if let Some(pid) = pid.filter(|p| *p > 1) {
+        let _ = std::process::Command::new("sh").args(["-c", &format!("kill -9 -{pid}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
 }
 
 fn emitir(ses: &Sesion, estado: &str, url: &str, proxy: Option<&ProxyEstado>, motivo: &str) {
@@ -196,6 +200,9 @@ pub async fn iniciar(est: &Compartido, ses: &Arc<Sesion>, comando: Vec<String>, 
     } else {
         let mut cmd = Command::new(crate::robustez::resolver_programa(&comando[0]));
         cmd.args(&comando[1..]).current_dir(&ses.carpeta).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        crate::agente::sin_llaves(&mut cmd);
+        #[cfg(unix)]
+        cmd.process_group(0);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         match cmd.spawn() {

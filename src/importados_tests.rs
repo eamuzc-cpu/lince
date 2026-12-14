@@ -130,7 +130,23 @@ fn el_equipo_sale_del_flujo_real_con_rol_completo_y_carpeta_de_medios() {
     assert_eq!((s.equipo[0].mcp.clone(), s.equipo[1].mcp.len()), (vec!["comfyui".to_string()], 0), "un solo dueño de la GPU");
     assert_eq!(s.equipo[0].rol.chars().count(), 4000, "rol sin cortar");
     assert!(s.en_carpeta, "carpeta de medios");
-    assert_eq!(s.presupuesto.unwrap().minutos, 240);
+    assert_eq!(s.presupuesto, Some(DE_MEDIOS));
+    let c = crate::sistemas::configuracion(&cfg, &s).unwrap();
+    assert!(c.director.timeout_s == 7200 && c.agentes.iter().all(|a| a.timeout_s == 7200), "un render no se corta a los 10 minutos");
+    // Conectar otro MCP a uno ya importado: solo a quien produce.
+    let mut con = s.clone();
+    let nuevos = vec!["comfyui".to_string(), "estudio-beta".to_string()];
+    assert!(cambiar_mcp(&mut con, &nuevos).unwrap());
+    assert!(!cambiar_mcp(&mut con, &nuevos).unwrap(), "lo mismo otra vez no es un cambio");
+    assert_eq!((con.equipo[0].mcp.clone(), con.equipo[1].mcp.len()), (nuevos, 0));
+    con.importado.as_mut().unwrap().mcp_config = Some("plugin.json".into());
+    assert!(cambiar_mcp(&mut con, &[]).is_err(), "los de un plugin no se mezclan");
+    // Una carpeta vacía se declara de medios.
+    let nueva = base.join("nueva");
+    std::fs::create_dir_all(&nueva).unwrap();
+    assert!(!de_medios(&nueva));
+    std::fs::write(nueva.join(".lince-medios"), "").unwrap();
+    assert!(de_medios(&nueva));
     assert!(s.contrato.criterio_exito.contains("GUIA.md") && !s.contrato.criterio_exito.contains("RECETA.md"), "solo las que él cita");
     let _ = std::fs::remove_dir_all(&base);
 }

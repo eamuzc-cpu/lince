@@ -2,8 +2,10 @@
 import {md} from '/md.js';
 import {crearEscena} from '/movil/escena.js';
 import {crearCerebros} from '/movil/cerebros.js';
-import {FABRICA, VISTAS, normalizar, vistaEfectiva, cadencia, visibles, reduceMovimiento, calidadInfo, debeAvisarTipo} from '/movil/ajustes.js';
+import {FABRICA, VISTAS, normalizar, vistaEfectiva, cadencia, visibles, reduceMovimiento, calidadInfo, debeAvisarTipo, HORAS, enSilencio, interruptoresAvisos, leerAncla, leerAtajo, barraAscii} from '/movil/ajustes.js';
 import {crearAgentes} from '/movil/agentes.js';
+import {crearCodigo} from '/movil/codigo.js';
+import {montarHub} from '/movil/hub.js';
 
 const $ = id => document.getElementById(id);
 function h(tag, attrs = {}, ...hijos) {
@@ -52,6 +54,7 @@ let agentes = [], modelos = [], director = '', directorModelo = null, porId = ne
 const enMapa = () => visibles(agentes, true); // todos, los apagados también (atenuados), como el mapa de escritorio
 let sesiones = [], activa = null, vista = 'mapa', pcVivo = true, vinculado = true;
 const datos = new Map(); // sesión → estado
+const hub = montarHub($('v-hub'), {celdaMin: 4, vertical: c => c.clientWidth < 600 || c.clientWidth < c.clientHeight}) // de pie: llena el ancho, sin deslizar de lado; // el equipo como terminal; con celdas de 7 px se desliza de lado
 const S = () => { if (!datos.has(activa)) datos.set(activa, nuevoEstado()); return datos.get(activa); };
 const OCUPADOS = new Set(['pensando', 'trabajando', 'esperando']);
 const ocupada = () => !!activa && [...S().est.values()].some(e => OCUPADOS.has(e));
@@ -144,13 +147,13 @@ async function leerEstadoAvisos() {
   return avisosNativos;
 }
 
-/** Manda los tres interruptores al servicio (o lo apaga). Se llama al abrir y cada vez que cambian. */
+/** Manda los interruptores y el horario de silencio al servicio (o lo apaga). Se llama al abrir y cada vez que cambian. */
 async function empujarAvisos() {
   const n = cap().Lince;
   if (!n?.avisosActivar) return avisosNativos;
   try {
     avisosNativos = ajustes.avisoCerrada
-      ? await n.avisosActivar({termino: ajustes.avisarTermino, fallo: ajustes.avisarFallo, aprobacion: ajustes.avisarAprobacion})
+      ? await n.avisosActivar({...interruptoresAvisos(ajustes), silencio: ajustes.silencio, desde: ajustes.silencioDesde, hasta: ajustes.silencioHasta})
       : await n.avisosDesactivar();
   } catch (e) { console.warn('sin servicio de avisos', e); }
   return avisosNativos;
@@ -163,17 +166,33 @@ function avisoDelPc(e) {
   const marca = e.aid ? `${e.vuelta}:${e.aid}` : `${e.ts}:${e.titulo}`;
   if (vistos.has(marca)) return;                // una reconexión no repite el mismo aviso
   vistos.add(marca); if (vistos.size > 50) vistos.delete(vistos.values().next().value);
+  if (enSilencio(ajustes, new Date().getHours())) return;
   vibrar();
   notificar(e.titulo || 'Lince', recortar(e.cuerpo || '', 180));
 }
+
+/** Tocar un aviso abre lo que anuncia (`#aviso=…`, lo pone la app): la entrega, el sistema, el agente o el chat de esa sesión. */
+function abrirAviso() {
+  const ir = leerAtajo(location.hash);
+  if (ir) { history.replaceState(null, '', location.pathname); mostrar(ir); if (ir === 'chat') $('texto').focus(); return; }
+  const a = leerAncla(location.hash); if (!a) return;
+  history.replaceState(null, '', location.pathname);
+  if (a.sesion && a.sesion !== activa && sesiones.some(s => s.id === a.sesion)) elegir(a.sesion);
+  if (a.clase === 'entrega' || a.clase === 'sistema') { mostrar('agentes'); agentesUI.abrirFicha(a.id); }
+  else if (a.clase === 'agente' && porId.has(a.id)) { mostrar('mapa'); hojaAgente(a.id); }
+  else mostrar('chat');
+}
+addEventListener('hashchange', abrirAviso);
 
 /* ---------- eventos ---------- */
 function procesar(e) {
   if (e.t === 'aviso_movil') return avisoDelPc(e);
   if (e.t === 'sistemas') return refrescarSistemas(); // un sistema cambió de estado
+  if (e.t === 'sistema_ev') return escena.evento(e); // órdenes y estados dentro de un sistema: solo se dibujan
   if (!datos.has(e.sesion)) datos.set(e.sesion, nuevoEstado());
   let d = datos.get(e.sesion);
   const vivo = Date.now() - e.ts < 4000;
+  if (e.sesion === activa) hub.motor.evento(e, vivo);
   const anota = (quien, texto) => { d.bitacora.push({ts: e.ts, quien, texto}); if (d.bitacora.length > 200) d.bitacora.shift(); };
   switch (e.t) {
     case 'historial': if (e.completo) { d = nuevoEstado(); datos.set(e.sesion, d); for (const a of agentes) escena.estado(a.id, 'reposo'); } d.mas = e.mas; break;
@@ -201,12 +220,13 @@ function procesar(e) {
       const o = d.ordenes.get(e.orden_id);
       if (o) { Object.assign(o, {t1: e.ts, ok: e.ok, final: e.texto ?? e.resumen ?? '', cambios: e.cambios ?? null, uso: e.uso ?? null, revertido: e.revertido ?? null}); o.v++; }
       anota(nombre(e.de), `${e.ok ? '✓' : '✕'} ${recortar(e.resumen, 140)}`);
-      if (vivo) { escena.pulso(e.de, true); if (vista === 'actividad') cargarActividad(); }
+      if (vivo) { escena.pulso(e.de, true, e.ok === false); if (vista === 'actividad') cargarActividad(); }
       break;
     }
     case 'herramienta': case 'log': {
       const o = d.ordenes.get(e.orden_id), linea = e.t === 'herramienta' ? `${e.nombre} ${e.detalle ?? ''}` : e.texto;
       const l = d.tools.get(e.agente) ?? []; l.push(recortar(linea, 160)); if (l.length > 12) l.shift(); d.tools.set(e.agente, l);
+      if (vivo) escena.escribe(e.agente, e.t === 'herramienta' && /^(Edit|Write|MultiEdit|editar|escribir)/i.test(e.nombre) ? recortar(String(e.detalle ?? '').split(/[\\/]/).pop(), 26) : '');
       if (o) { o.tools.push(recortar(linea, 160)); if (o.tools.length > 40) o.tools.shift(); o.v++; }
       break;
     }
@@ -217,6 +237,7 @@ function procesar(e) {
       if (vivo) {
         leer('/api/agentes').then(a => {
           agentes = a.agentes; modelos = a.modelos ?? []; director = a.director; directorModelo = a.director_modelo ?? null;
+          hub.motor.equipo(agentes, director);
           porId = new Map(a.agentes.map(x => [x.id, x]));
           if (e.sesion) { const s = sesiones.find(x => x.id === e.sesion); if (s) s.director_modelo = e.override ?? null; }
           ponerAgentes(); pintarEquipoCtl();
@@ -224,7 +245,7 @@ function procesar(e) {
         }).catch(() => {});
       }
       break;
-    case 'presupuesto_pausa': d.chat.push({k: 'pausa', resuelta: null, v: 0}); if (vivo) { vibrar(); notificar('Lince necesita tu decisión', 'Se agotó el presupuesto de la sesión.'); } break;
+    case 'presupuesto_pausa': d.chat.push({k: 'pausa', resuelta: null, v: 0}); break; // el aviso llega aparte (`aviso_movil`)
     case 'presupuesto_decidido': { const p = d.chat.findLast(x => x.k === 'pausa'); if (p) { p.resuelta = e.seguir; p.v++; } break; }
     case 'interrumpida': d.chat.push({k: 'int', pedido: e.pedido, v: 0}); break;
     case 'interrupcion_resuelta': d.chat = d.chat.filter(x => x.k !== 'int'); break;
@@ -340,10 +361,34 @@ function hojaAgente(id) {
       h('h2', {text: 'Última orden'}), h('p', {text: ult ? recortar(ult.texto, 500) : id === director ? 'El director recibe tus mensajes.' : 'Sin órdenes en esta conversación.'}),
       h('h2', {text: 'Herramientas en vivo'}),
       tools.length ? h('ol', {class: 'bitacora'}, ...tools.slice(-8).map(t => h('li', {text: t}))) : h('p', {class: 'vacio', text: 'Nada todavía.'}),
+      ult?.cambios?.archivos?.length ? h('button', {class: 'btn', type: 'button', text: `Archivos que tocó (${ult.cambios.archivos.length})`, onclick: () => verDiffCheckpoint(ult.cambios.n)}) : null,
+      h('div', {class: 'acciones'},
+        h('button', {class: 'btn pri', type: 'button', text: 'Guiar', disabled: pcVivo ? undefined : '', onclick: () => hojaGuiar(id)}),
+        ocupada() ? h('button', {class: 'btn peligro', type: 'button', text: 'Detener el turno', onclick: ev => dosToques(ev.currentTarget, 'Toca otra vez: se detienen todos', () => accion(url('/cancelar'), 'POST'))}) : null),
       id !== director && a ? botonApagar(a, () => hoja.close()) : null,
       ult?.final ? h('button', {class: 'btn', type: 'button', text: 'Ver salida completa', onclick: () => abrirHoja(nombre(id), () => [md(ult.final)])}) : null,
     ];
   }, true);
+}
+
+/** Lo que cuesta deshacer pide un segundo toque. La hoja del agente se repinta sola, así que la espera se guarda fuera del botón. */
+let seguro = 0;
+function dosToques(b, aviso, hacer) {
+  if (Date.now() - seguro < 4000) { seguro = 0; hacer(); return; }
+  seguro = Date.now(); toast(aviso);
+}
+/** Guiar: el Director recibe la indicación y la aplica; los agentes trabajan a través de él, igual que en el PC. */
+function hojaGuiar(id) {
+  const sesion = activa, t = h('textarea', {rows: '4', 'aria-label': `Indicación para ${nombre(id)}`, placeholder: 'Por ejemplo: no cambies la base de datos'});
+  abrirHoja(`Guiar a ${nombre(id)}`, () => [
+    h('p', {class: 'vacio', text: id === director ? 'Lo aplica en la ronda en curso.' : 'El Director se lo hace llegar en la ronda en curso.'}), t,
+    h('button', {class: 'btn pri', type: 'button', text: 'Enviar', onclick: async ev => {
+      const v = t.value.trim(); if (!v) { t.focus(); return; }
+      const b = ev.currentTarget; b.disabled = true;
+      const r = await enviar(id === director ? v : `Para ${nombre(id)}: ${v}`, sesion, ocupada() ? 'guiar' : 'encolar');
+      if (r) { hoja.close(); toast('Enviado.'); } else { b.disabled = false; if (r === null) toast('Sin conexión con tu PC: no se envió.'); }
+    }})]);
+  t.focus();
 }
 
 /* ---------- apagar y encender agentes ---------- */
@@ -370,9 +415,9 @@ function diffNodo(texto) {
   const lineas = texto.split('\n').slice(0, 3000);
   return h('pre', {class: 'diff'}, ...lineas.map(l => h('span', {class: l.startsWith('@@') || l.startsWith('diff ') ? 'c' : l.startsWith('+') ? 'a' : l.startsWith('-') ? 'b' : '', text: l || ' '})));
 }
-async function verDiff(titulo, ruta) {
+async function verDiff(titulo, ruta, archivo) {
   const r = await accion(ruta);
-  if (r?.ok) { const t = await r.text(); abrirHoja(titulo, () => [t.trim() ? diffNodo(t) : h('p', {class: 'vacio', text: 'Sin diferencias.'})]); }
+  if (r?.ok) { const t = await r.text(); abrirHoja(titulo, () => [archivo ? h('button', {class: 'btn', type: 'button', text: 'Abrir el archivo', onclick: () => { hoja.close(); codigo.abrir(archivo); }}) : null, t.trim() ? diffNodo(t) : h('p', {class: 'vacio', text: 'Sin diferencias.'})]); }
 }
 const verDiffCheckpoint = n => verDiff(`Cambios de la orden #${n}`, url(`/checkpoints/${n}/diff`));
 
@@ -404,7 +449,7 @@ async function cargarActividad() {
   try {
     const [c, p] = await Promise.all([leer(url('/cambios')), leer(url('/checkpoints'))]);
     if (sesion !== activa) return;
-    $('cambios').replaceChildren(...(c.cambios.length ? c.cambios.map(x => h('button', {class: 'fila-lista', type: 'button', onclick: () => verDiff(x.ruta, url(`/diff?ruta=${encodeURIComponent(x.ruta)}`))},
+    $('cambios').replaceChildren(...(c.cambios.length ? c.cambios.map(x => h('button', {class: 'fila-lista', type: 'button', onclick: () => verDiff(x.ruta, url(`/diff?ruta=${encodeURIComponent(x.ruta)}`), x.ruta)},
       h('span', {text: x.ruta}), h('span', {class: 'vacio', text: x.estado}))) : [h('p', {class: 'vacio', text: c.repo ? 'Sin cambios.' : 'La carpeta no es un repositorio git.'})]));
     $('checkpoints').replaceChildren(...(p.puntos.length ? p.puntos.slice(0, 30).map(x => h('div', {class: 'fila-lista'},
       h('span', {}, `#${x.n} ${recortar(x.texto, 60)}`, h('small', {text: hora(x.ts * 1000)})),
@@ -538,7 +583,13 @@ mic.addEventListener('contextmenu', e => e.preventDefault());
 const escena = crearEscena($('escena'), hojaAgente, tocarSistema);
 window.__escena = escena; // diagnóstico para las pruebas E2E
 const agentesUI = crearAgentes({h, md, leer, accion, toast, abrirHoja, repintarHoja: () => pintarHoja(), hoja, vibrar, recortar, contenedor: $('agentes-lista'), globo: $('globo-agentes'), pendientes: $('pendientes-pc'),
-  alCambiar: l => { escena.sistemas(l); pintarBarraHijos(); }});
+  alCambiar: l => { escena.sistemas(l.map(conModelos)); pintarBarraHijos(); }});
+
+/** Los módulos 3D muestran el nombre del modelo, no su id. */
+function conModelos(s) {
+  const n = id => { const m = modelos.find(x => x.id === id); return m?.etiqueta || m?.nombre || id; };
+  return {...s, modelo: n(s.modelo), equipo: s.equipo.map(e => ({...e, modelo: n(e.modelo)}))};
+}
 
 /* Encuadre de la cámara: Principal, Todos o un sistema. Tocar el sistema ya encuadrado abre su ficha. Sin WebGL (2D) abre la ficha. */
 let encuadre = 'principal';
@@ -546,7 +597,7 @@ function encuadrarEn(id) {
   if (!escena.volar(id) && id !== 'principal' && id !== 'todos') { agentesUI.abrirFicha(id); return; }
   encuadre = id; pintarBarraHijos();
 }
-function tocarSistema(id) { if (encuadre === id) agentesUI.abrirFicha(id); else encuadrarEn(id); }
+function tocarSistema(id, entrega = false) { if (encuadre === id || entrega === true) agentesUI.abrirFicha(id); else encuadrarEn(id); }
 function pintarBarraHijos() {
   const l = agentesUI.lista, b = $('hijos-barra');
   b.hidden = !l.length || sector !== 'orbes';
@@ -557,6 +608,10 @@ function pintarBarraHijos() {
     ...l.map(s => chip(s.id, s.nombre, s.estado, () => tocarSistema(s.id))));
 }
 window.__agentes = agentesUI; // diagnóstico para las pruebas E2E
+const codigo = crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion: () => activa, pcVivo: () => pcVivo, contenedor: $('v-codigo')});
+window.__codigo = codigo;
+/** El botón Atrás de Android (lo llama `MainActivity`): cierra lo que esté encima. `false` = no había nada que cerrar. */
+window.__atras = () => { if (hoja.open) hoja.close(); else if (codigo.doc) window.history.back(); else if (vinculado && vista !== 'mapa') mostrar('mapa'); else return false; return true; };
 let tSis = 0;
 /** Los sistemas cambian a menudo: se agrupa y se vuelve a leer lo que se ve (y el globo de la pestaña). */
 function refrescarSistemas() { if (!vinculado || tSis) return; tSis = setTimeout(() => { tSis = 0; agentesUI.refrescar(); }, 500); }
@@ -570,6 +625,7 @@ function mostrar(v) {
   sistema(false);
   if (v === 'actividad') cargarActividad();
   if (v === 'agentes') agentesUI.cargar();
+  if (v === 'codigo') codigo.cargar();
   if (v === 'control') cargarControl();
   pintar();
   if (v === 'chat') setTimeout(() => { $('mensajes').scrollTop = $('mensajes').scrollHeight; }, 90);
@@ -640,6 +696,7 @@ function cambiar(clave, valor) {
   localStorage.setItem('lince.ajustes', JSON.stringify(ajustes));
   aplicar();
   if (flujoSis && antes !== cadencia(ajustes, enDatos())) sistema(true);
+  if (clave.startsWith('silencio')) empujarAvisos();
 }
 async function mirarEnergia() {
   let baja = false;
@@ -777,7 +834,10 @@ function panelAjustes() {
     ...grupo('Avisos del PC',
       ...(nativo?.avisosActivar ? [marcaAviso('avisoCerrada', 'Avisar con la app cerrada', pedirNotificaciones), estadoAvisos, bateria] : []),
       marcaAviso('avisarTermino', 'Cuando un agente termina'), marcaAviso('avisarFallo', 'Cuando algo falla'),
-      marcaAviso('avisarAprobacion', 'Cuando pide tu aprobación')),
+      marcaAviso('avisarAprobacion', 'Cuando necesita tu decisión'),
+      marcaAviso('avisarPresupuesto', 'Cuando el presupuesto se está agotando'),
+      marca('silencio', 'Horario de silencio (llegan sin sonido)'),
+      lista('silencioDesde', 'Silencio desde', HORAS.map(x => [x, `${x}:00`]), Number), lista('silencioHasta', 'Silencio hasta', HORAS.map(x => [x, `${x}:00`]), Number)),
     ...grupo('Tu PC', h('p', {class: 'vacio', text: location.origin}),
       cap().Lince ? h('button', {class: 'btn', type: 'button', text: 'Cambiar dirección y opciones de la app', onclick: () => cap().Lince.ajustes()}) : null, disp),
   ];
@@ -806,6 +866,7 @@ function elegir(id) {
   activa = id; localStorage.setItem('lince.activa', id);
   const s = sesiones.find(x => x.id === id);
   $('sesion-nom').textContent = s?.nombre ?? 'Lince';
+  hub.motor.reiniciar(datos.get(id)?.est, s?.nombre);
   ponerAgentes();
   parcialEl = null; conectar(); mostrar(vista);
   if (sector === 'memoria') cerebros.recargar(); // la memoria es de cada pestaña
@@ -826,6 +887,7 @@ async function arrancar() {
   try {
     const [a, s] = await Promise.all([leer('/api/agentes'), leer('/api/sesiones')]);
     agentes = a.agentes; modelos = a.modelos ?? []; director = a.director; directorModelo = a.director_modelo ?? null; porId = new Map(a.agentes.map(x => [x.id, x]));
+    hub.motor.equipo(agentes, director);
     sesiones = s; pc(true);
     agentesUI.cargar(); // el globo de «esperan tu OK»
     const previa = activa ?? localStorage.getItem('lince.activa');
@@ -857,5 +919,6 @@ aplicar();
 mirarEnergia(); setInterval(mirarEnergia, 60000);
 escena.visible(true);
 await arrancar();
+abrirAviso();
 empujarAvisos(); // el servicio nativo queda con los interruptores de esta página
 latido();

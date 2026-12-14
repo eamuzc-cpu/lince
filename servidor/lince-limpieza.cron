@@ -1,0 +1,2 @@
+# /etc/cron.d/lince-limpieza: limpieza diaria de /trabajo a las 07:00 UTC, con prioridad mínima.
+0 7 * * * root docker exec lince-servidor nice -n 19 python3 -I /usr/local/bin/limpieza.py >> /var/log/lince-limpieza.log 2>&1

@@ -1,10 +1,19 @@
-/* Observatorio: núcleo (Director) y un orbe por agente, cada uno en SU órbita 3D (como el mapa de escritorio).
-   Vistas: '3d' (global: órbitas inclinadas que el orbe RECORRE, profundidad, pulsos con estela y chispas), 'plano' (las mismas
+/* Observatorio del teléfono. Vistas: '3d' (la misma escena del escritorio, con sus propios módulos), 'plano' (las mismas
    órbitas en un plano, cámara en picada) y '2d' (anillos concéntricos SVG, sin animación continua; también si no hay WebGL).
-   `calidad` (1–5) fija el detalle de esferas, tubos, estrellas, resolución y fps (ver `calidadInfo`): nunca quita órbitas ni
-   movimiento. La cámara se encuadra con las órbitas REALES proyectadas para llenar el alto y el ancho disponibles. */
+   `calidad` (1–5) fija resolución, fps y adornos (ver `calidadInfo`); baja sola si el teléfono no alcanza. */
 import {calidadInfo, disposicion} from '/movil/ajustes.js';
 
+/** Estado corto del teléfono → el que entienden los módulos 3D del escritorio. */
+const AL_PC = {activo: 'trabajando', esperando: 'esperando', ayuda: 'necesita_ayuda', error: 'fallo', reposo: 'inactivo', apagado: 'inactivo'};
+/** El `h` mínimo que piden esos módulos para sus etiquetas. */
+function crear(tag, {class: clase, text, ...attrs} = {}, ...hijos) {
+  const e = document.createElement(tag);
+  if (clase) e.className = clase;
+  if (text !== undefined) e.textContent = text;
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  e.append(...hijos);
+  return e;
+}
 const TXT = {activo: 'trabajando', esperando: 'esperando', ayuda: 'necesita ayuda', error: 'fallo', reposo: 'en reposo', apagado: 'desactivado'};
 
 /** «Frontend y Resúmenes» → «Frontend»; sin pasar de 14 letras. */
@@ -65,359 +74,235 @@ export function crearEscena(caja, tocar, tocarSis = () => {}) {
     return {nodos, pulso: id => { if (!op.reducir && op.pulsos) nodos.get(id)?.animate([{transform: 'translate(-50%,-50%) scale(1.25)'}, {transform: 'translate(-50%,-50%) scale(1)'}], 500); }, quitar: () => raiz.remove()};
   }
 
-  /* ---------- 3D (global o plano) ---------- */
+  /* ---------- 3D: la MISMA escena del escritorio (v2.1), montada con sus módulos. Aquí solo vive lo propio del teléfono:
+     encuadre vertical, toque con margen de dedo, etiquetas que no se enciman y calidad que baja sola. ---------- */
   async function crear3d(enPlano) {
-    const [THREE, {OrbitControls}, {CSS2DRenderer, CSS2DObject}] = await Promise.all([
-      import('three'), import('three/addons/controls/OrbitControls.js'), import('three/addons/renderers/CSS2DRenderer.js')]);
+    const [THREE, {OrbitControls}, {CSS2DRenderer, CSS2DObject}, {crearSistemaSolar}, {crearHijos}, {crearAsteroides}, {crearMotas, glowTextura, aroTextura}] = await Promise.all([
+      import('three'), import('three/addons/controls/OrbitControls.js'), import('three/addons/renderers/CSS2DRenderer.js'),
+      import('/sistema-solar.js'), import('/hijos.js'), import('/asteroides.js'), import('/motas3d.js')]);
     const Q = calidadInfo(op.calidad, agentes.length);
+    let calidad = op.calidad, pr = Math.min(devicePixelRatio, Q.pr); // bajan solas si el teléfono no llega a los fps
+    const reducirEf = () => op.reducir;
+    const M = {t: 0, efectos: {}, calidadEscena: () => calidad, nivel: () => calidad <= 2 ? 1 : calidad >= 4 ? 3 : 2};
+
     const render = new THREE.WebGLRenderer({antialias: Q.detalle >= 2, alpha: true, powerPreference: Q.fps <= 30 ? 'low-power' : 'default'});
-    render.setPixelRatio(Math.min(devicePixelRatio, Q.pr));
+    render.setPixelRatio(pr);
     const rotulos = new CSS2DRenderer(); rotulos.domElement.className = 'etiquetas';
     caja.append(render.domElement, rotulos.domElement);
-    const escena = new THREE.Scene(), camara = new THREE.PerspectiveCamera(50, 1, 0.1, 1500);
+    const escena = new THREE.Scene(), camara = new THREE.PerspectiveCamera(50, 1, 2, 30000);
     const control = new OrbitControls(camara, caja); // 1 dedo gira, 2 dedos acercan o alejan (sin desplazar)
-    control.enablePan = false; control.enableDamping = true;
+    Object.assign(control, {enablePan: false, enableDamping: true, dampingFactor: .06, autoRotateSpeed: .6});
+    let tocando = 0;
+    control.addEventListener('start', () => { tocando = Infinity; });
+    control.addEventListener('end', () => { tocando = performance.now() + 4000; });
 
-    // Con luz (calidad ≥ 3) los orbes tienen volumen; sin ella, color plano pero siempre con halo.
-    const luz = Q.brillo;
-    if (luz) {
-      escena.add(new THREE.AmbientLight(0xffffff, 0.7));
-      escena.add(new THREE.PointLight(0xffe2b0, 4, 0, 0)); // el núcleo ilumina a los orbes
-    }
-    const material = (color, brillo) => luz
-      ? new THREE.MeshStandardMaterial({color, emissive: color, emissiveIntensity: brillo, roughness: 0.5, metalness: 0.1, transparent: true})
-      : new THREE.MeshBasicMaterial({color, transparent: true});
-    const esfera = (r, color, brillo = 0.3, det = Q.detalle) => new THREE.Mesh(new THREE.IcosahedronGeometry(r, det), material(color, brillo));
-    const textura = (() => {
-      const c = document.createElement('canvas'); c.width = c.height = 64;
-      const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-      r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(0.35, 'rgba(255,255,255,.35)'); r.addColorStop(1, 'rgba(255,255,255,0)');
-      g.fillStyle = r; g.fillRect(0, 0, 64, 64);
-      return new THREE.CanvasTexture(c);
-    })();
-    const halo = (color, tam, opacidad) => {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({map: textura, color, transparent: true, opacity: opacidad, depthWrite: false, blending: THREE.AdditiveBlending}));
-      s.scale.setScalar(tam); return s;
+    escena.add(new THREE.AmbientLight(0xffffff, 1.1));
+    const luz = new THREE.DirectionalLight(0xffffff, 1.6); luz.position.set(150, 250, 200); escena.add(luz);
+    const glow = glowTextura(THREE), aroTex = aroTextura(THREE);
+    const halo = (color, escala, opacidad) => {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({map: glow, color, transparent: true, opacity: opacidad, blending: THREE.AdditiveBlending, depthWrite: false}));
+      s.scale.setScalar(escala); return s;
     };
-    /** Órbita: un TUBO fino (se ve con grosor y en perspectiva; una línea de WebGL siempre mide 1 px) del color del agente. */
-    const tubo = (r, kz, color, opacidad) => {
-      const n = Q.anillo, pts = Array.from({length: n}, (_, i) => new THREE.Vector3(Math.cos(i / n * 2 * Math.PI) * r, 0, Math.sin(i / n * 2 * Math.PI) * r * kz));
-      return new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), n, 0.075, 4, true), new THREE.MeshBasicMaterial({color, transparent: true, opacity: opacidad, depthWrite: false}));
-    };
-    let estrellas = null;
+    let estrellas = null, cielo = null;
     if (Q.estrellas) {
-      const pos = new Float32Array(Q.estrellas * 3);
-      for (let i = 0; i < pos.length; i += 3) {
-        const v = new THREE.Vector3().randomDirection().multiplyScalar(40 + Math.random() * 80);
-        pos.set([v.x, v.y, v.z], i);
-      }
+      const pos = new Float32Array(Q.estrellas * 3), v = new THREE.Vector3();
+      for (let i = 0; i < pos.length; i += 3) v.randomDirection().multiplyScalar(650 + Math.random() * 500).toArray(pos, i);
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      estrellas = new THREE.Points(g, new THREE.PointsMaterial({color: 0x8E999C, size: 0.18, transparent: true, opacity: 0.7}));
-      escena.add(estrellas);
+      estrellas = new THREE.Points(g, new THREE.PointsMaterial({color: 0x8E999C, size: 1.6, sizeAttenuation: false, transparent: true, opacity: .55})); escena.add(estrellas);
     }
+    if (calidad >= 3) { // la Vía Láctea del PC (la de 8K se queda en el PC)
+      const tex = new THREE.TextureLoader().load('/assets/espacio/cielo.webp', () => { cielo.visible = calidad >= 3; }); tex.colorSpace = THREE.SRGBColorSpace;
+      cielo = new THREE.Mesh(new THREE.SphereGeometry(8000, 48, 24), new THREE.MeshBasicMaterial({map: tex, side: THREE.BackSide, transparent: true, opacity: .6, depthWrite: false, depthTest: false}));
+      cielo.renderOrder = -10; cielo.frustumCulled = false; cielo.visible = false; escena.add(cielo);
+    }
+    const reja = new THREE.PolarGridHelper(300, 16, 6, 96, 0x273033, 0x273033);
+    reja.position.y = -110; reja.material.transparent = true; reja.material.opacity = .4; escena.add(reja);
 
-    const w0 = caja.clientWidth || 360, h0 = caja.clientHeight || 520;
-    // En vertical las órbitas se estiran a lo largo de la profundidad (con la cámara en picada llenan el alto de la pantalla).
-    const kz = enPlano ? Math.min(2.6, Math.max(1, h0 / w0 * 1.2)) : Math.min(2.6, Math.max(1, h0 / w0 * 1.1));
-    const sistema = new THREE.Group(); escena.add(sistema); // todo lo que se balancea suavemente
-    const cuerpos = new Map(), nodos = new Map(), tocables = [], pulsos = [], chispas = [], tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
-    const R_NUCLEO = 2.3, R_ORBE = 1.05;
-    let jaula = null, jaula2 = null;
-    const d = agentes.find(a => a.id === director);
-    if (d) {
-      const g = new THREE.Group(), m = esfera(R_NUCLEO, d.color, 0.55, Q.detalle + 1);
-      m.userData.id = d.id; g.add(m, halo(d.color, 15, 0.55)); sistema.add(g); tocables.push(m);
-      if (Q.detalle >= 2) {
-        const alambre = r => new THREE.LineSegments(new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(r, 1)), new THREE.LineBasicMaterial({color: d.color, transparent: true, opacity: 0.4}));
-        jaula = alambre(3.4); jaula2 = alambre(4.3); g.add(jaula, jaula2);
-      }
-      const b = etiqueta(d, tocar, true), o = new CSS2DObject(b); o.position.set(0, R_NUCLEO + 1.1, 0); g.add(o);
-      cuerpos.set(d.id, {g, m, halo: null, orb: null, etiq: {b, o, y: R_NUCLEO + 1.1}}); nodos.set(d.id, b); marcar(b, estadoDe(d.id));
-    }
-    const orbitas = disposicion(agentes, director, enPlano);
-    for (const o of orbitas) {
-      const a = agentes.find(x => x.id === o.id);
-      const grupo = new THREE.Group(); grupo.rotation.set(o.tilt, 0, o.twist); sistema.add(grupo);
-      grupo.add(tubo(o.r, kz, a.color, o.critico ? 0.5 : 0.6));
-      const m = esfera(R_ORBE, a.color), glow = halo(a.color, R_ORBE * 4.2, 0.5);
-      m.userData.id = a.id; m.add(glow);
-      const b = etiqueta(a, tocar, true), l = new CSS2DObject(b); l.position.set(0, R_ORBE + 0.9, 0); m.add(l);
-      grupo.add(m); tocables.push(m);
-      cuerpos.set(a.id, {g: m, m, halo: glow, orb: o, fase: o.fase, etiq: {b, o: l, y: R_ORBE + 0.9}}); nodos.set(a.id, b); marcar(b, estadoDe(a.id));
-    }
-    const radio = orbitas.length ? Math.max(...orbitas.map(o => o.r)) : 3;
-    const colocar = c => { c.m.position.set(Math.cos(c.fase) * c.orb.r, 0, Math.sin(c.fase) * c.orb.r * kz); };
-    for (const c of cuerpos.values()) if (c.orb) colocar(c);
-    escena.updateMatrixWorld(true);
-
-    /* ---------- sistemas hijos (v28): un solo universo, como el escritorio ---------- */
-    const universo = new THREE.Group(); escena.add(universo); // fuera de `sistema`: no se balancean
-    const ESCALA = 0.036; // el escritorio los pone a 2400–3300 u de un principal de ~350; aquí el principal mide ~13: quedan a ~90–120
-    const COL_SIS = {trabajando: 0xE59A38, aprobacion: 0x4CC9B0, error: 0xD9534F, pausado: 0x8E999C, listo: 0x8E999C, inactivo: 0x5A6467};
-    const E_SIS = {trabajando: 'activo', aprobacion: 'esperando', error: 'error', pausado: 'reposo', listo: 'reposo', inactivo: 'apagado'};
-    const hijos = new Map();
-    let focoHijo = null, modoVista = 'principal';
-    const mundoDe = (s, i, n) => s.pos ? new THREE.Vector3(s.pos[0] * ESCALA, s.pos[1] * ESCALA, s.pos[2] * ESCALA)
-      : new THREE.Vector3(Math.cos(i / n * 2 * Math.PI) * 100, 0, Math.sin(i / n * 2 * Math.PI) * 100);
-    const etiquetasHijos = () => { for (const [id, x] of hijos) x.etiq.b.classList.toggle('oculto', !(modoVista === 'todos' || focoHijo === id)); };
-    const quitarHijo = x => {
-      universo.remove(x.g); const k = tocables.indexOf(x.m); if (k >= 0) tocables.splice(k, 1);
-      x.g.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); }); x.etiq.b.remove();
-    };
-    /** Pone, actualiza o quita estrellas para que coincidan con `lista`. Con calidad 1 sin halo ni sondas. */
-    function ponerHijos(lista) {
-      const ids = new Set(lista.map(s => s.id));
-      for (const [id, x] of hijos) if (!ids.has(id)) { quitarHijo(x); hijos.delete(id); }
-      lista.forEach((s, i) => {
-        const color = COL_SIS[s.estado] ?? COL_SIS.inactivo, firmaEq = s.equipo.map(e => e.id + e.detenido).join();
-        let x = hijos.get(s.id);
-        if (x && x.firmaEq !== firmaEq) { quitarHijo(x); hijos.delete(s.id); x = null; }
-        if (!x) {
-          const g = new THREE.Group(); g.position.copy(mundoDe(s, i, lista.length)); universo.add(g);
-          const m = esfera(2.2, color, 0.9, Math.min(3, Q.detalle + 1)); m.userData = {id: s.id, hijo: true}; g.add(m); tocables.push(m);
-          const hl = Q.detalle >= 1 ? halo(color, 20, 0.7) : null; if (hl) m.add(hl);
-          const sondas = Q.detalle >= 1 ? s.equipo.slice(0, 8).map((e, k) => {
-            const pivote = new THREE.Group(); pivote.rotation.set(0.4 + k * 0.5, k, 0.2 * k); g.add(pivote);
-            const sm = esfera(0.55, e.detenido ? COL_SIS.inactivo : color, 0.4, 0); pivote.add(sm);
-            const sonda = {sm, r: 5 + k * 0.9, fase: k * 1.7, per: 7 + k * 2};
-            sm.position.set(Math.cos(sonda.fase) * sonda.r, 0, Math.sin(sonda.fase) * sonda.r);
-            return sonda;
-          }) : [];
-          const a = {id: s.id, nombre: s.nombre, color: '#' + color.toString(16).padStart(6, '0'), modelo: ''};
-          const b = etiqueta(a, tocarSis, true), o = new CSS2DObject(b); o.position.set(0, 3.8, 0); g.add(o);
-          x = {g, m, hl, sondas, etiq: {b, o}, firmaEq}; hijos.set(s.id, x);
-        }
-        x.estado = s.estado;
-        x.m.material.color.setHex(color); if (x.m.material.emissive) { x.m.material.emissive.setHex(color); x.m.material.emissiveIntensity = ['trabajando', 'aprobacion', 'error'].includes(s.estado) ? 0.9 : 0.3; }
-        if (x.hl) x.hl.material.color.setHex(color);
-        marcar(x.etiq.b, E_SIS[s.estado] ?? 'apagado');
-      });
-      etiquetasHijos();
-    }
+    const motas = crearMotas(THREE, escena, M), nodos = new Map();
+    // Un solo contexto para todo: `D_REF` se ajusta al encuadrar y la usan las etiquetas del principal y de los sistemas.
+    const base = {THREE, CSS2DObject, camera: camara, h: crear, M, halo, aroTex, mota: motas.mota, reducir: reducirEf, D_REF: 900, scene: escena,
+      elegir: tocarSis, ficha: tocarSis, colorModelo: () => null, nombreModelo: m => m ?? '', verArchivados: () => false};
+    base.asteroides = crearAsteroides({THREE, padre: escena, max: 40, reducir: reducirEf});
+    const dir = agentes.find(a => a.id === director), resto = agentes.filter(a => a.id !== director);
+    // Órbitas más juntas que en el PC: la pantalla es angosta y así los planetas se ven del mismo tamaño relativo.
+    const n = resto.filter(a => !a.critico).length, paso0 = n > 1 ? Math.min(34, 150 / (n - 1)) : 0;
+    const sol = crearSistemaSolar(base, {padre: escena, centro: new THREE.Vector3(), id: director, color: 0xE59A38, escMin: .8,
+      radios: {r0: 74, paso: paso0, rc: 74 + paso0 * Math.max(0, n - 1) + 26, pc: 20, planeta: 1.6},
+      etiqueta: (a, esDir) => { const x = esDir ? dir ?? {id: director, nombre: 'Director', color: '#E59A38'} : a, b = etiqueta(x, tocar, true); nodos.set(x.id, b); return b; }, agentes: resto});
+    if (enPlano) for (const nd of sol.nodos.values()) nd.orbita.rotation.set(0, 0, 0);
+    for (const [id, b] of nodos) marcar(b, estadoDe(id));
+    const hijos = crearHijos(base);
+    const ponerHijos = lista => hijos.actualizar(lista.map((s, i) => ({...s, equipo: calidad >= 2 ? s.equipo : [],
+      pos: s.pos ?? [Math.cos(i / lista.length * 6.2832) * 2600, 0, Math.sin(i / lista.length * 6.2832) * 2600]})));
     ponerHijos(hijosDatos);
 
+    /* ---------- encuadre ---------- */
+    const v = new THREE.Vector3(), w2 = new THREE.Vector3(), EJE_Y = new THREE.Vector3(0, 1, 0);
+    let focoHijo = null, modoVista = 'principal', vuelo = null, corriendo = false, quieta = true;
     const medir = () => {
       const w = caja.clientWidth, h = caja.clientHeight;
       if (!w || !h) return;
-      render.setSize(w, h); rotulos.setSize(w, h); camara.aspect = w / h;
-      camara.fov = w < h ? 58 : 50; camara.updateProjectionMatrix();
+      render.setSize(w, h); rotulos.setSize(w, h); camara.aspect = w / h; camara.fov = w < h ? 58 : 45; camara.updateProjectionMatrix();
     };
-    /** Muestras de las órbitas con el balanceo en sus extremos: lo que tiene que caber en pantalla. */
-    const muestras = () => {
-      const pts = [];
-      for (const swing of [-0.3, 0, 0.3]) {
-        sistema.rotation.y = swing; sistema.updateMatrixWorld(true);
-        for (const c of cuerpos.values()) {
-          if (!c.orb) continue;
-          const grupo = c.m.parent;
-          for (let i = 0; i < 24; i++) {
-            const q = i / 24 * 2 * Math.PI;
-            pts.push(new THREE.Vector3(Math.cos(q) * c.orb.r, 0, Math.sin(q) * c.orb.r * kz).applyMatrix4(grupo.matrixWorld));
-          }
-        }
+    /** Las órbitas de un sistema, giradas en 8 rumbos: lo que tiene que caber aunque la cámara rote. */
+    const muestras = s => {
+      const pts = []; s.grupo.updateMatrixWorld(true);
+      for (const nd of s.nodos.values()) for (let i = 0; i < 16; i++) {
+        const q = i / 16 * 6.2832; v.set(Math.cos(q) * nd.r, 0, Math.sin(q) * nd.r).applyMatrix4(nd.orbita.matrixWorld).sub(s.centro);
+        for (let k = 0; k < 8; k++) pts.push(v.clone().applyAxisAngle(EJE_Y, k / 8 * 6.2832));
       }
-      sistema.rotation.y = 0; sistema.updateMatrixWorld(true);
+      if (!pts.length) pts.push(new THREE.Vector3(70, 0, 0), new THREE.Vector3(-70, 0, 0));
       return pts;
     };
-    // Encuadre: se acerca o aleja la cámara hasta que las órbitas proyectadas ocupen el ancho y el alto (menos el margen de las
-    // etiquetas). Con `reiniciar` además vuelve al ángulo de partida (doble toque); si no, conserva el ángulo que dejó el dedo.
-    const encuadrar = (reiniciar, extra = null) => {
-      const w = caja.clientWidth || w0, h = caja.clientHeight || h0;
-      const alto = enPlano ? 1.25 : 0.95, dir = new THREE.Vector3();
-      if (reiniciar || !control._vista) dir.set(0, Math.sin(alto), Math.cos(alto)); else dir.copy(camara.position).normalize();
-      control.target.set(0, 0, 0);
-      const pts = extra ?? muestras(); let dist = Math.max(extra ? 150 : 20, camara.position.length() || 60);
-      for (let i = 0; i < 8; i++) {
-        camara.position.copy(dir).multiplyScalar(dist); camara.lookAt(0, 0, 0); camara.updateMatrixWorld(true); camara.updateProjectionMatrix();
+    const sonda = new THREE.PerspectiveCamera();
+    /** Distancia a la que `pts` (relativos a `centro`) llenan la pantalla mirando desde `rumbo`. */
+    const distancia = (centro, pts, rumbo) => {
+      const w = caja.clientWidth || 360, h = caja.clientHeight || 520; let dist = 900;
+      sonda.copy(camara);
+      for (let i = 0; i < 10; i++) {
+        sonda.position.copy(centro).addScaledVector(rumbo, dist); sonda.lookAt(centro); sonda.updateMatrixWorld(true);
         let mx = 0, my = 0;
-        for (const p of pts) { tmp.copy(p).project(camara); mx = Math.max(mx, Math.abs(tmp.x)); my = Math.max(my, Math.abs(tmp.y)); }
-        const f = Math.max(mx / (1 - 34 / w), my / (1 - 22 / h));
-        if (Math.abs(f - 1) < 0.01) break;
+        for (const p of pts) { w2.copy(p).add(centro).project(sonda); mx = Math.max(mx, Math.abs(w2.x)); my = Math.max(my, Math.abs(w2.y)); }
+        const f = Math.max(mx / (1 - 34 / w), my / (1 - 40 / h));
+        if (Math.abs(f - 1) < .01) break;
         dist *= f;
       }
-      control._vista = true;
-      control.minDistance = dist * 0.45; control.maxDistance = dist * 1.7;
-      control.update();
+      return dist;
     };
-    const ro = new ResizeObserver(() => { medir(); if (modoVista === 'principal') encuadrar(false); }); ro.observe(caja); medir(); encuadrar(true);
+    const rumboDe = alza => new THREE.Vector3(0, Math.sin(alza), Math.cos(alza));
+    const alzaBase = () => enPlano ? 1.25 : caja.clientHeight > caja.clientWidth ? .82 : .6; // en vertical, más en picada: llena el alto
+    /** Pose de cada vista; null si no hay nada que ver ahí. */
+    const pose = id => {
+      if (id === 'principal') { const r = rumboDe(alzaBase()), d = distancia(sol.centro, muestras(sol), r); base.D_REF = d; return {t: sol.centro.clone(), p: sol.centro.clone().addScaledVector(r, d), min: d * .2, max: d * 1.7}; }
+      if (id === 'todos') {
+        const cs = [new THREE.Vector3(), ...hijos.ids().map(i => hijos.centro(i))], centro = new THREE.Box3().setFromPoints(cs).getCenter(new THREE.Vector3()), r = rumboDe(1);
+        const pts = cs.flatMap(c => [[300, 0, 0], [-300, 0, 0], [0, 0, 300], [0, 0, -300]].map(l => c.clone().sub(centro).add(v.set(...l))));
+        const d = distancia(centro, pts, r); return {t: centro, p: centro.clone().addScaledVector(r, d), min: d * .1, max: Math.min(26000, d * 1.5)};
+      }
+      const x = hijos.nodo(id); if (!x) return null;
+      const r = rumboDe(alzaBase()), d = x.sol ? distancia(x.centro, muestras(x.sol), r) : 260;
+      return {t: x.centro.clone(), p: x.centro.clone().addScaledVector(r, d), min: d * .2, max: d * 2};
+    };
+    const aplicar = q => { camara.position.copy(q.p); control.target.copy(q.t); control.minDistance = q.min; control.maxDistance = q.max; control.update(); quieta = true; };
+    const volarA = q => {
+      if (op.reducir || !corriendo) { vuelo = null; aplicar(q); return; }
+      control.minDistance = 1; control.maxDistance = 1e5; // durante el vuelo el control no recorta la distancia
+      vuelo = {k: 0, p0: camara.position.clone(), t0: control.target.clone(), q};
+    };
+    const volar = id => {
+      const q = pose(id); if (!q) return false;
+      modoVista = id === 'principal' || id === 'todos' ? id : 'hijo'; focoHijo = modoVista === 'hijo' ? id : null;
+      caja.dataset.encuadre = modoVista; volarA(q); return true;
+    };
+    const ro = new ResizeObserver(() => { medir(); if (quieta && !vuelo) { const q = pose(focoHijo ?? modoVista); if (q) aplicar(q); } });
+    ro.observe(caja); medir(); aplicar(pose('principal')); caja.dataset.encuadre = 'principal';
 
-    /* Vuelo de cámara entre encuadres (principal, todos, un sistema). Con «Reducido» o sin dibujar, salta de una vez. */
-    let vuelo = null, corriendo = false;
-    const aplicarPose = p => { camara.position.copy(p.p); control.target.copy(p.t); control.minDistance = p.min; control.maxDistance = p.max; control.update(); };
-    const poseEncuadre = (reiniciar, pts) => {
-      const p0 = camara.position.clone(), t0 = control.target.clone();
-      encuadrar(reiniciar, pts);
-      const pose = {p: camara.position.clone(), t: control.target.clone(), min: control.minDistance, max: control.maxDistance};
-      camara.position.copy(p0); control.target.copy(t0);
-      return pose;
-    };
-    const volarA = pose => {
-      if (op.reducir || !corriendo) { vuelo = null; aplicarPose(pose); return; }
-      control.minDistance = 0.1; control.maxDistance = 5000; // durante el vuelo el control no recorta la distancia
-      vuelo = {t: 0, p0: camara.position.clone(), t0: control.target.clone(), pose};
-    };
-
-    // Toque en un orbe (abre su hoja): solo si el dedo no se movió. Doble toque en el vacío: recentrar.
-    const rayo = new THREE.Raycaster(), punto = new THREE.Vector2();
+    /* ---------- toque: el orbe más cercano al dedo dentro de 28 px; doble toque en el vacío recentra ---------- */
     let abajo = null, ultimo = 0, tVer = 0;
-    const alBajar = e => { abajo = {x: e.clientX, y: e.clientY, t: performance.now()}; };
-    const alSubir = e => {
-      if (!abajo || e.target.closest('.nodo') || Math.hypot(e.clientX - abajo.x, e.clientY - abajo.y) > 10 || performance.now() - abajo.t > 500) return;
-      const r = caja.getBoundingClientRect();
-      punto.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
-      rayo.setFromCamera(punto, camara);
-      const hit = rayo.intersectObjects(tocables)[0];
-      if (hit) {
-        const id = hit.object.userData.id;
-        if (hit.object.userData.hijo) tocarSis(id);
-        else if (op.etiquetas === 'tocar') { const b = nodos.get(id); b.classList.add('ver'); clearTimeout(tVer); tVer = setTimeout(() => b.classList.remove('ver'), 3000); }
+    const alBajar = e => { abajo = abajo ? null : {x: e.clientX, y: e.clientY, t: e.timeStamp, boton: e.target.closest('button')}; }; // dos dedos = acercar, no tocar
+    const enPantalla = o => { o.getWorldPosition(v); const lejos = camara.position.distanceTo(v); v.project(camara); return v.z > 1 ? null : {x: (v.x + 1) / 2 * caja.clientWidth, y: (1 - v.y) / 2 * caja.clientHeight, lejos}; };
+    const alSubir = e => { if (abajo && Math.hypot(e.clientX - abajo.x, e.clientY - abajo.y) > 10) { abajo = null; quieta = false; } };
+    // Se actúa en el clic, no al levantar el dedo: ese clic llega después y caería sobre el fondo de la hoja recién abierta, cerrándola.
+    const alClic = e => {
+      const d = abajo; abajo = null;
+      if (!d || e.timeStamp - d.t > 500) return; // la hora del evento: un cuadro lento no descarta un toque bueno
+      if (d.boton) { if (e.target !== d.boton && !d.boton.contains(e.target)) d.boton.click(); return; } // el control de cámara captura el dedo y la etiqueta se queda sin su clic
+      const r = caja.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+      let mejor = null;
+      const mirar = (o, hacer) => { const p = enPantalla(o); if (!p) return; const q = Math.hypot(p.x - x, p.y - y); if (q <= 28 && (!mejor || q < mejor.q)) mejor = {q, hacer}; };
+      for (const o of sol.objetivos()) mirar(o, () => {
+        const id = sol.idDe(o), b = nodos.get(id);
+        if (op.etiquetas === 'tocar') { b.classList.add('ver'); clearTimeout(tVer); tVer = setTimeout(() => b.classList.remove('ver'), 3000); }
         else tocar(id);
-      } else if (performance.now() - ultimo < 350) encuadrar(true);
+      });
+      for (const o of hijos.objetivos()) mirar(o, () => tocarSis(hijos.idDe(o)));
+      for (const o of hijos.sondasEnOrbita()) mirar(o, () => tocarSis(o.userData.entrega, true)); // una Voyager: su entrega
+      if (mejor) mejor.hacer();
+      else if (performance.now() - ultimo < 350) volar(focoHijo ?? modoVista);
       ultimo = performance.now();
     };
-    caja.addEventListener('pointerdown', alBajar); caja.addEventListener('pointerup', alSubir);
+    const alCancelar = () => { abajo = null; };
+    caja.addEventListener('pointerdown', alBajar); caja.addEventListener('pointerup', alSubir); caja.addEventListener('click', alClic); caja.addEventListener('pointercancel', alCancelar);
 
-    /** Pulso de orden/resultado: una cabeza y una estela de esferas cada vez más chicas. Al llegar a un agente, chispas. */
-    const soltar = o => { escena.remove(o); o.traverse(x => { x.geometry?.dispose(); x.material?.dispose(); }); };
-    const crearPulso = (id, vuelta) => {
-      const g = new THREE.Group(), color = vuelta ? 0x4CC9B0 : 0xE59A38;
-      for (let j = 0; j <= Q.estela; j++) {
-        const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.55 * (1 - j / (Q.estela + 2)), 1), new THREE.MeshBasicMaterial({color, transparent: true, opacity: 1 - j / (Q.estela + 1)})); g.add(m);
-      }
-      escena.add(g); pulsos.push({g, id, vuelta, k: 0});
-    };
-    const chispar = id => {
-      const c = cuerpos.get(id); if (!c) return;
-      const n = Q.detalle >= 2 ? 14 : 6, pos = new Float32Array(n * 3), vel = [];
-      for (let i = 0; i < n; i++) vel.push(new THREE.Vector3().randomDirection().multiplyScalar(3 + Math.random() * 3));
-      const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const pts = new THREE.Points(geo, new THREE.PointsMaterial({color: 0xE59A38, size: 3, sizeAttenuation: false, transparent: true, opacity: 1}));
-      c.m.getWorldPosition(tmp); pts.position.copy(tmp); escena.add(pts); chispas.push({pts, vel, t: 0});
-    };
-
-    /**
-     * Etiquetas sin encimarse: en orden de prioridad (Director, orbes trabajando, los más cercanos) cada una prueba ir arriba y
-     * luego debajo de su orbe; si choca con otra ya puesta, o con el núcleo estando detrás de él, se oculta (sigue tocable el orbe).
-     */
+    /* Etiquetas sin encimarse: por prioridad (Director, los que trabajan, los más cercanos), debajo o encima de su orbe; la que
+       no cabe se oculta (el orbe sigue tocable). Con «Todos» solo queda la del Director. */
+    const rotuloDe = o => o.children.find(x => x.isCSS2DObject);
     const colocarEtiquetas = () => {
       const W = caja.clientWidth, H = caja.clientHeight; if (!W || !H) return;
-      camara.updateMatrixWorld();
-      const lista = [...cuerpos.entries()].filter(([, c]) => c.etiq).map(([id, c]) => {
-        c.m.getWorldPosition(tmp); const dist = camara.position.distanceTo(tmp), e = estadoDe(id);
-        const b = c.etiq.b; b._w ||= b.offsetWidth; b._h ||= b.offsetHeight;
-        const prio = c.orb ? (e === 'activo' || e === 'ayuda' || e === 'error' ? 1 : 3) + dist / 500 - (b._visto ? 0.2 : 0) : 0;
-        return {c, dist, prio, w: b._w || 70, h: b._h || 20};
-      }).sort((a, b) => a.prio - b.prio);
-      const puestas = [], nuc = cuerpos.get(director);
-      let nucCaja = null, dNuc = 0;
-      if (nuc) {
-        nuc.m.getWorldPosition(tmp2); dNuc = camara.position.distanceTo(tmp2);
-        tmp.copy(tmp2).project(camara);
-        const x = (tmp.x * 0.5 + 0.5) * W, y = (-tmp.y * 0.5 + 0.5) * H, r = R_NUCLEO / (dNuc * Math.tan(camara.fov * Math.PI / 360)) * H / 2;
-        nucCaja = [x - r, y - r, x + r, y + r];
+      const lista = [{b: sol.nucleo.label, l: sol.nucleo.mesh.parent.children.find(x => x.isCSS2DObject), dir: true, prio: 0}];
+      for (const nd of sol.nodos.values()) {
+        const e = estadoDe(nd.id); nd.mesh.getWorldPosition(v);
+        lista.push({b: nd.label, l: rotuloDe(nd.mesh), y: nd.radio + 4, prio: (e === 'activo' || e === 'ayuda' || e === 'error' ? 1 : 3) + camara.position.distanceTo(v) / 5000 - (nd.label._visto ? .1 : 0)});
       }
-      const choca = (a, b) => a[0] < b[2] + 2 && a[2] > b[0] - 2 && a[1] < b[3] + 2 && a[3] > b[1] - 2;
+      lista.sort((a, b) => a.prio - b.prio);
+      const puestas = [], choca = (a, b) => a[0] < b[2] + 2 && a[2] > b[0] - 2 && a[1] < b[3] + 2 && a[3] > b[1] - 2;
       for (const it of lista) {
-        const {c} = it; let ok = false;
-        for (const signo of [1, -1]) {
-          tmp.set(0, signo * c.etiq.y, 0); c.m.localToWorld(tmp); tmp.project(camara);
-          const x = (tmp.x * 0.5 + 0.5) * W, y = (-tmp.y * 0.5 + 0.5) * H, cj = [x - it.w / 2, y - it.h / 2, x + it.w / 2, y + it.h / 2];
-          if (cj[0] < 2 || cj[2] > W - 2 || cj[1] < 2 || cj[3] > H - 2) continue;
-          if (puestas.some(q => choca(cj, q))) continue;
-          if (c.orb && nucCaja && it.dist > dNuc && choca(cj, nucCaja)) continue; // detrás del núcleo
-          c.etiq.o.position.y = signo * c.etiq.y; puestas.push(cj); ok = true; break;
+        const {b, l} = it; b._w ||= b.offsetWidth; b._h ||= b.offsetHeight;
+        const esc = Number(b.style.scale) || 1, w = (b._w || 70) * esc, h = (b._h || 20) * esc; let ok = false;
+        if (modoVista === 'principal' || (modoVista === 'todos' && it.dir)) for (const s of it.dir ? [1] : [-1, 1]) {
+          if (!it.dir) { l.position.y = s * it.y; l.center.y = s < 0 ? 0 : 1; }
+          v.copy(l.position); l.parent.localToWorld(v); v.project(camara); if (v.z > 1) continue;
+          const x = (v.x + 1) / 2 * W, y = (1 - v.y) / 2 * H, alto = l.center.y ? y - h : y, cj = [x - w / 2, alto, x + w / 2, alto + h];
+          if (cj[0] < 2 || cj[2] > W - 2 || cj[1] < 2 || cj[3] > H - 2 || puestas.some(q => choca(cj, q))) continue;
+          puestas.push(cj); ok = true; break;
         }
-        c.etiq.b._visto = ok;
-        c.etiq.b.classList.toggle('oculto', !ok);
+        b._visto = ok; b.classList.toggle('oculto', !ok);
       }
     };
 
-    let t = 0, antes = 0, cuadro = 0;
+    /* ---------- cuadro ---------- */
+    let antes = 0, cuadros = 0, ventana = 0, lentos = 0, n0 = 0;
+    /** Dos ventanas seguidas bajo el 65 % de los fps pedidos: primero menos resolución, después menos adornos. */
+    const vigilar = fps => {
+      lentos = fps < Q.fps * .65 ? lentos + 1 : 0;
+      if (lentos < 2) return;
+      lentos = 0;
+      if (pr > 1) { pr = Math.max(1, pr - .5); render.setPixelRatio(pr); medir(); }
+      else if (calidad > 1) { calidad--; if (cielo && calidad < 3) cielo.visible = false; }
+    };
     const paso = ms => {
-      if (ms - antes < 1000 / Q.fps - 2) return;
-      const dt = Math.min(0.1, (ms - antes) / 1000 || 0); antes = ms; t += dt; cuadro++;
-      const giro = op.reducir ? 0 : op.velocidad;
-      if (estrellas) estrellas.rotation.y += dt * 0.008 * giro;
-      if (jaula && !op.reducir) { jaula.rotation.y += dt * 0.25 * giro; jaula.rotation.x -= dt * 0.15 * giro; jaula2.rotation.y -= dt * 0.18 * giro; }
-      sistema.rotation.y = op.rotar && !op.reducir ? Math.sin(t * 0.18) * 0.3 : 0; // balanceo suave en vez de giro completo: el encuadre sigue valiendo
-      escena.updateMatrixWorld(true);
-      const dCam = camara.position.length();
-      for (const [id, c] of cuerpos) {
-        const e = estadoDe(id);
-        if (c.orb) { c.fase += dt * giro * (Math.PI * 2 / c.orb.periodo) * (e === 'activo' ? 3 : 1); colocar(c); }
-        const apagado = e === 'reposo' || e === 'apagado';
-        // Profundidad: lo cercano se ve un poco más grande y opaco; lo lejano, más chico y tenue.
-        c.m.getWorldPosition(tmp);
-        const prof = c.orb ? Math.max(0.72, Math.min(1.3, dCam / camara.position.distanceTo(tmp))) : 1;
-        const latido = e === 'activo' ? 1 + 0.18 * Math.sin(t * 6) : e === 'error' || e === 'ayuda' ? 1 + 0.12 * Math.sin(t * 10) : 1;
-        c.m.scale.setScalar((op.reducir ? 1 : latido) * prof);
-        const base = e === 'apagado' ? 0.25 : apagado ? 0.8 : 1;
-        const m = c.m.material;
-        m.opacity = base * (c.orb ? 0.55 + 0.45 * Math.min(1, prof / 1.05) : 1);
-        if (m.emissiveIntensity !== undefined) m.emissiveIntensity = e === 'activo' ? 0.8 + 0.4 * Math.sin(t * 6) : e === 'apagado' ? 0.02 : c.orb ? 0.3 : 0.55;
-        if (c.halo) c.halo.material.opacity = e === 'apagado' ? 0.06 : e === 'activo' ? 0.8 + 0.2 * Math.sin(t * 6) : e === 'esperando' ? 0.35 + 0.3 * Math.sin(t * 3) : apagado ? 0.35 : 0.8;
-        if (e === 'apagado' && c.orb) m.color.setRGB(0.35, 0.37, 0.38);
-      }
-      for (let i = pulsos.length - 1; i >= 0; i--) {
-        const p = pulsos[i]; p.k += dt * 1.4;
-        const c = cuerpos.get(p.id);
-        if (!c || p.k >= 1.2) { if (c && !p.vuelta) chispar(p.id); soltar(p.g); pulsos.splice(i, 1); continue; }
-        c.m.getWorldPosition(tmp);
-        p.g.children.forEach((m, j) => {
-          const k = Math.max(0, Math.min(1, p.k - j * 0.05)), e = k * k * (3 - 2 * k);
-          m.position.copy(tmp).multiplyScalar(p.vuelta ? 1 - e : e);
-        });
-      }
-      for (let i = chispas.length - 1; i >= 0; i--) {
-        const s = chispas[i]; s.t += dt;
-        if (s.t > 0.6) { soltar(s.pts); chispas.splice(i, 1); continue; }
-        const a = s.pts.geometry.attributes.position;
-        s.vel.forEach((v, j) => a.setXYZ(j, v.x * s.t, v.y * s.t, v.z * s.t));
-        a.needsUpdate = true; s.pts.material.opacity = 1 - s.t / 0.6;
-      }
-      for (const x of hijos.values()) {
-        const e = x.estado, vivo = op.reducir ? 0 : 1;
-        x.m.scale.setScalar(1 + vivo * (e === 'trabajando' ? 0.12 * Math.sin(t * 5) : e === 'aprobacion' || e === 'error' ? 0.1 * Math.sin(t * 8) : 0));
-        if (x.hl) x.hl.material.opacity = e === 'inactivo' ? 0.12 : 0.5 + vivo * 0.2 * Math.sin(t * 3);
-        for (const s of x.sondas) { s.fase += dt * giro * (Math.PI * 2 / s.per) * (e === 'trabajando' ? 3 : 1); s.sm.position.set(Math.cos(s.fase) * s.r, 0, Math.sin(s.fase) * s.r); }
-      }
+      if (ms - antes < 1000 / Q.fps - 4) return;
+      const dt = Math.min(.1, Math.max(0, (ms - antes) / 1000) || 0); antes = ms; M.t += dt; cuadros++; n0++;
+      if (!ventana) ventana = ms;
+      if (ms - ventana > 2000) { if (ms - ventana < 4000) vigilar(cuadros * 1000 / (ms - ventana)); cuadros = 0; ventana = ms; }
+      const t = M.t, W = caja.clientWidth, H = caja.clientHeight, vel = op.reducir ? 0 : op.velocidad;
+      let esperan = 0;
+      for (const nd of sol.nodos.values()) { const e = estadoDe(nd.id); nd.apagado = e === 'apagado'; nd.estado = AL_PC[e]; if (e === 'esperando') esperan++; }
+      sol.cuadro(t, dt, {vel, foco: null, cuota: () => 0, trabajo: () => 0, atenuado: () => 1, piensa: estadoDe(director) === 'activo', ancho: W, alto: H, detalle: true});
+      hijos.cuadro(t, dt, {vel, ancho: W, alto: H});
+      base.asteroides.fijar('principal', {centro: sol.centro, n: calidad >= 2 ? esperan : 0, color: 0xE59A38, radio: 260});
+      base.asteroides.cuadro(t, dt); motas.cuadro(t, dt);
       if (vuelo) {
-        vuelo.t = Math.min(1, vuelo.t + dt / 0.9); const k = vuelo.t * vuelo.t * (3 - 2 * vuelo.t);
-        camara.position.lerpVectors(vuelo.p0, vuelo.pose.p, k); control.target.lerpVectors(vuelo.t0, vuelo.pose.t, k);
-        if (vuelo.t >= 1) { aplicarPose(vuelo.pose); vuelo = null; }
+        vuelo.k = Math.min(1, vuelo.k + dt / 1.1); const k = vuelo.k < .5 ? 4 * vuelo.k ** 3 : 1 - (2 - 2 * vuelo.k) ** 3 / 2;
+        camara.position.lerpVectors(vuelo.p0, vuelo.q.p, k); control.target.lerpVectors(vuelo.t0, vuelo.q.t, k);
+        if (vuelo.k >= 1) { const q = vuelo.q; vuelo = null; aplicar(q); }
       }
+      control.autoRotate = op.rotar && !op.reducir && !vuelo && modoVista !== 'todos' && ms > tocando;
       control.update();
-      if (cuadro % 2 === 0) colocarEtiquetas();
+      if (cielo) cielo.position.copy(camara.position);
+      if (estrellas) estrellas.position.copy(modoVista === 'todos' || vuelo ? camara.position : control.target); // desde lejos envuelve a la cámara: visto desde fuera sería una nube
+      if (n0 % 3 === 0) colocarEtiquetas();
       render.render(escena, camara); rotulos.render(escena, camara);
     };
     return {
       nodos,
       /** Para las pruebas: cuánto del ancho y del alto ocupan las órbitas proyectadas (0–1) con la cámara actual. */
-      diag: () => { const pts = muestras(); let mx = 0, my = 0; camara.updateMatrixWorld(true); for (const p of pts) { tmp.copy(p).project(camara); mx = Math.max(mx, Math.abs(tmp.x)); my = Math.max(my, Math.abs(tmp.y)); } return {ancho: mx, alto: my}; },
-      activar: on => { corriendo = on; antes = performance.now(); render.setAnimationLoop(on ? paso : null); if (on) { medir(); if (modoVista === 'principal') encuadrar(false); } },
-      hijos: ponerHijos,
+      diag: () => { let mx = 0, my = 0; camara.updateMatrixWorld(true); for (const p of muestras(sol)) { w2.copy(p).add(sol.centro).project(camara); mx = Math.max(mx, Math.abs(w2.x)); my = Math.max(my, Math.abs(w2.y)); } return {ancho: mx, alto: my, calidad, pr, cielo: !!cielo?.visible, dibujos: render.info.render.calls, triangulos: render.info.render.triangles}; },
+      activar: on => { corriendo = on; antes = performance.now(); ventana = cuadros = 0; render.setAnimationLoop(on ? paso : null); if (on) { medir(); if (quieta && !vuelo) { const q = pose(focoHijo ?? modoVista); if (q) aplicar(q); } } },
+      hijos: lista => { ponerHijos(lista); if (focoHijo && !hijos.nodo(focoHijo)) volar('principal'); },
       /** `principal`, `todos` o el id de un sistema. Devuelve false si no hay a dónde volar (id desconocido). */
-      volar: id => {
-        if (id === 'principal') { modoVista = 'principal'; focoHijo = null; etiquetasHijos(); volarA(poseEncuadre(true)); return true; }
-        if (id === 'todos') {
-          modoVista = 'todos'; focoHijo = null; etiquetasHijos();
-          const pts = [...muestras()], d = new THREE.Vector3(5, 0, 5);
-          for (const x of hijos.values()) pts.push(x.g.position.clone().add(d), x.g.position.clone().sub(d));
-          volarA(poseEncuadre(true, pts)); return true;
-        }
-        const x = hijos.get(id); if (!x) return false;
-        modoVista = 'hijo'; focoHijo = id; etiquetasHijos();
-        const t = x.g.position.clone();
-        volarA({p: t.clone().addScaledVector(new THREE.Vector3(0, 0.55, 1).normalize(), 42), t, min: 9, max: 100}); return true;
-      },
+      volar,
       /** Para las pruebas: dónde está la cámara y qué mira. */
-      camara: () => ({p: camara.position.toArray(), t: control.target.toArray(), modo: modoVista, foco: focoHijo, hijos: hijos.size, sondas: [...hijos.values()].reduce((n, x) => n + x.sondas.length, 0)}),
-      pulso: (id, vuelta) => { if (!op.reducir && op.pulsos && cuerpos.has(id)) crearPulso(id, vuelta); },
+      camara: () => { const d = hijos.diagnostico(); return {p: camara.position.toArray(), t: control.target.toArray(), modo: modoVista, foco: focoHijo, hijos: d.sistemas, sondas: d.subs}; },
+      pulso: (id, vuelta, falla) => { const nd = sol.nodos.get(id); if (nd && op.pulsos) { if (!vuelta) nd.vuelo++; else nd.vuelo = Math.max(0, nd.vuelo - 1); sol.pulso(id, nd.color, vuelta, '', falla); } },
+      escribe: (id, archivo) => { sol.escribe(id); if (archivo && op.pulsos) sol.archivo(id, archivo); },
+      oir: () => sol.oir(),
+      evento: e => hijos.evento(e),
       quitar: () => {
-        render.setAnimationLoop(null); ro.disconnect(); control.dispose(); clearTimeout(tVer);
-        caja.removeEventListener('pointerdown', alBajar); caja.removeEventListener('pointerup', alSubir);
-        escena.traverse(o => { o.geometry?.dispose(); o.material?.dispose(); });
-        textura.dispose(); render.dispose(); render.forceContextLoss(); render.domElement.remove(); rotulos.domElement.remove();
+        render.setAnimationLoop(null); ro.disconnect(); control.dispose(); clearTimeout(tVer); delete caja.dataset.encuadre;
+        caja.removeEventListener('pointerdown', alBajar); caja.removeEventListener('pointerup', alSubir); caja.removeEventListener('click', alClic); caja.removeEventListener('pointercancel', alCancelar);
+        escena.traverse(o => { o.geometry?.dispose(); for (const m of [o.material].flat()) { m?.map?.dispose(); m?.dispose(); } });
+        glow.dispose(); aroTex.dispose(); render.dispose(); render.forceContextLoss(); render.domElement.remove(); rotulos.domElement.remove();
       },
     };
   }
@@ -445,7 +330,13 @@ export function crearEscena(caja, tocar, tocarSis = () => {}) {
       if (f !== firma) { firma = f; estados.clear(); rehacer(); }
     },
     estado(id, e) { estados.set(id, e); const b = (tres ?? plano)?.nodos.get(id); if (b) marcar(b, estadoDe(id)); },
-    pulso(id, vuelta) { (tres ?? plano)?.pulso(id, vuelta); },
+    pulso(id, vuelta, falla = false) { (tres ?? plano)?.pulso(id, vuelta, falla); },
+    /** Llegó texto o una herramienta de `id`; con `archivo`, además se ve su nombre un instante. */
+    escribe(id, archivo) { tres?.escribe(id, archivo); },
+    /** Mandaste un mensaje: sale una onda del Director. */
+    oir() { tres?.oir(); },
+    /** `sistema_ev`: lo que pasa dentro de un sistema hijo. */
+    evento(e) { tres?.evento(e); },
     diag: () => tres?.diag(),
     camara: () => tres?.camara() ?? null,
     /** Los sistemas hijos con sus subagentes; en 2D y sin WebGL solo se guardan (las fichas se abren desde la barra). */

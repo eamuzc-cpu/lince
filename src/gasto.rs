@@ -244,6 +244,7 @@ pub async fn registrar(est: &Estado, ses: &Sesion, cfg: &AgenteCfg, r: &Salida) 
     ses.bus.emitir(json!({"t":"gasto","gasto":r}));
     if antes == Nivel::Ok && ahora == Nivel::Aviso {
         ses.bus.emitir(json!({"t":"presupuesto_aviso","gasto":r}));
+        ses.avisar_movil("presupuesto", "El presupuesto se está agotando", "Queda poco de lo que fijaste", "turno");
     }
     if let Some(f) = contar_turno(ses) {
         ses.bus.emitir(json!({"t":"presupuesto_aviso","gasto":r,"tarea":f}));

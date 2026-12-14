@@ -3,7 +3,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FABRICA, VISTAS, normalizar, vistaEfectiva, cadencia, visibles, calidadInfo, disposicion} from './ajustes.js';
+import {FABRICA, VISTAS, normalizar, vistaEfectiva, cadencia, visibles, calidadInfo, disposicion, enSilencio, leerAncla, leerAtajo, barraAscii} from './ajustes.js';
 
 const lince = readFileSync(new URL('../lince.js', import.meta.url), 'utf8');
 const movil = readFileSync(new URL('./movil.js', import.meta.url), 'utf8');
@@ -156,4 +156,31 @@ test('movimiento: «sistema» sigue al teléfono; «animado» y «reducido» lo 
   assert.equal(reduceMovimiento('animado', true), false, 'siempre animado ignora al sistema');
   assert.equal(reduceMovimiento('reducido', false), true);
   assert.equal(normalizar({movimiento: 'otro'}).movimiento, 'sistema');
+});
+
+test('el horario de silencio cruza la medianoche y apagado no calla nada', () => {
+  const a = {silencio: true, silencioDesde: 22, silencioHasta: 8};
+  assert.deepEqual([21, 22, 0, 7, 8].map(h => enSilencio(a, h)), [false, true, true, true, false]);
+  assert.equal(enSilencio({...a, silencio: false}, 23), false);
+  assert.equal(normalizar({silencioDesde: 99}).silencioDesde, 22, 'una hora imposible vuelve a la de fábrica');
+});
+
+test('leerAncla solo acepta avisos conocidos con ids simples', () => {
+  assert.deepEqual(leerAncla('#aviso=entrega:ab12&sesion=s1'), {clase: 'entrega', id: 'ab12', sesion: 's1'});
+  assert.equal(leerAncla('#aviso=turno').clase, 'turno');
+  for (const malo of ['', '#aviso=entrega', '#aviso=agente:../x', '#aviso=otra:1', '#aviso=entrega:a/b']) assert.equal(leerAncla(malo), null, malo);
+});
+
+test('leerAtajo abre solo las tres pestañas del lanzador', () => {
+  assert.equal(leerAtajo('#ir=orden'), 'chat');
+  assert.equal(leerAtajo('#ir=codigo'), 'codigo');
+  assert.equal(leerAtajo('#ir=agentes'), 'agentes');
+  for (const malo of ['', '#ir=control', '#ir=__proto__', '#aviso=turno']) assert.equal(leerAtajo(malo), null, malo);
+});
+
+test('barraAscii llena según el porcentaje y no se sale', () => {
+  assert.equal(barraAscii(50, 10), '█████░░░░░');
+  assert.equal(barraAscii(-5, 4), '░░░░');
+  assert.equal(barraAscii(250, 4), '████');
+  assert.equal(barraAscii(undefined, 3), '░░░');
 });

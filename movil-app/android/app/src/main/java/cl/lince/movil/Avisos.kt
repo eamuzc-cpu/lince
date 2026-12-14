@@ -5,7 +5,7 @@ package cl.lince.movil
  * el troceado de las líneas SSE, la lectura del `aviso_movil` y los tres interruptores.
  *
  * El PC manda por `GET /api/eventos` (SSE) líneas `data: {…}` con
- * `{"t":"aviso_movil","tipo":"termino|fallo|aprobacion","titulo":…,"cuerpo":…,"ts":ms,"sesion":…}`.
+ * `{"t":"aviso_movil","tipo":"termino|fallo|aprobacion|presupuesto","titulo":…,"cuerpo":…,"ts":ms,"sesion":…,"sobre":…}`.
  */
 object Avisos {
     /** Interruptores del teléfono: los escribe `LincePlugin` y los lee `AvisosService` (SharedPreferences). */
@@ -13,17 +13,20 @@ object Avisos {
     const val PREF_TERMINO = "avisos_termino"
     const val PREF_FALLO = "avisos_fallo"
     const val PREF_APROBACION = "avisos_aprobacion"
-    /** Android 15+ dejó el servicio `dataSync` sin horas: la app lo muestra en Ajustes hasta que se vuelva a abrir. */
-    const val PREF_VENCIDO = "avisos_vencido"
+    const val PREF_PRESUPUESTO = "avisos_presupuesto"
+    const val PREF_SILENCIO = "avisos_silencio"
+    const val PREF_SILENCIO_DESDE = "avisos_silencio_desde"
+    const val PREF_SILENCIO_HASTA = "avisos_silencio_hasta"
 
     /** Los tipos que la app sabe avisar; cualquier otro se ignora. */
-    val TIPOS = listOf("termino", "fallo", "aprobacion")
+    val TIPOS = listOf("termino", "fallo", "aprobacion", "presupuesto")
 
-    data class Interruptores(val termino: Boolean, val fallo: Boolean, val aprobacion: Boolean) {
+    data class Interruptores(val termino: Boolean, val fallo: Boolean, val aprobacion: Boolean, val presupuesto: Boolean) {
         fun permite(tipo: String): Boolean = when (tipo) {
             "termino" -> termino
             "fallo" -> fallo
             "aprobacion" -> aprobacion
+            "presupuesto" -> presupuesto
             else -> false
         }
     }
@@ -32,7 +35,52 @@ object Avisos {
     const val PREF_CURSOR = "avisos_cursor"
 
     /** `aid` y `vuelta` los pone el PC: se compara por número, nunca por la hora del teléfono (que puede ir desfasada). */
-    data class Evento(val tipo: String, val titulo: String, val cuerpo: String, val ts: Long, val sesion: String?, val vuelta: Long = 0, val aid: Long = 0)
+    data class Evento(val tipo: String, val titulo: String, val cuerpo: String, val ts: Long, val sesion: String?, val vuelta: Long = 0, val aid: Long = 0, val sobre: String? = null)
+
+    /** De qué trata un aviso. Los ids acaban en una ruta del PC: nada que no sea un id simple. */
+    private val SOBRE = Regex("^(turno|presupuesto|(agente|sistema|entrega):[A-Za-z0-9_.-]{1,80})$")
+    private val ID = Regex("^[A-Za-z0-9_.-]{1,80}$")
+
+    /** Los botones de un aviso (claves de `Notas`). */
+    fun botones(e: Evento): List<String> = when {
+        e.sobre?.startsWith("entrega:") == true -> listOf("PREGUNTAR_APROBAR", "PREGUNTAR_RECHAZAR")
+        e.sesion == null -> emptyList()
+        e.sobre == "presupuesto" -> listOf("AMPLIAR", "DETENER")
+        e.sobre == "turno" || e.sobre?.startsWith("agente:") == true -> listOf("RESPONDER")
+        else -> emptyList()
+    }
+
+    /** La ruta y el cuerpo que pide un botón; null si no corresponde a ese aviso. Son las mismas rutas que usa la página. */
+    fun pedido(accion: String, e: Evento, texto: String = ""): Pair<String, String>? {
+        val sobre = e.sobre?.takeIf { SOBRE.matches(it) } ?: return null
+        val sesion = e.sesion?.takeIf { ID.matches(it) }
+        return when (accion) {
+            "APROBAR", "RECHAZAR" -> if (!sobre.startsWith("entrega:")) null else
+                "/api/movil/sistemas/${sobre.substringAfter(':')}/${accion.lowercase()}" to "{\"confirmar\":true}"
+            "AMPLIAR", "DETENER" -> if (sobre != "presupuesto" || sesion == null) null else
+                "/api/sesiones/$sesion/presupuesto/decidir" to "{\"seguir\":${accion == "AMPLIAR"}}"
+            "RESPONDER" -> if (sesion == null || texto.isBlank()) null else
+                "/api/sesiones/$sesion/mensaje" to "{\"texto\":${cadena(texto.trim().take(4000))},\"modo\":\"guiar\"}"
+            else -> null
+        }
+    }
+
+    /** Lo que la página abre al tocar el aviso (`leerAncla` en `ajustes.js`). */
+    fun ancla(e: Evento): String? {
+        val sobre = e.sobre?.takeIf { SOBRE.matches(it) } ?: return null
+        return "aviso=$sobre" + e.sesion?.takeIf { ID.matches(it) }?.let { "&sesion=$it" }.orEmpty()
+    }
+
+    /** ¿La hora (0–23) cae en el horario de silencio? Puede cruzar la medianoche. */
+    fun enSilencio(hora: Int, desde: Int, hasta: Int): Boolean = if (desde <= hasta) hora in desde until hasta else hora >= desde || hora < hasta
+
+    private fun cadena(t: String): String = t.fold(StringBuilder("\"")) { b, c ->
+        when {
+            c == '"' || c == '\\' -> b.append('\\').append(c)
+            c < ' ' -> b.append("\\u%04x".format(c.code))
+            else -> b.append(c)
+        }
+    }.append('"').toString()
 
     data class Cursor(val vuelta: Long, val aid: Long) {
         override fun toString() = "$vuelta:$aid"
@@ -143,7 +191,7 @@ object Avisos {
             else -> 0L
         }
         val numero = { clave: String -> when (val v = o[clave]) { is Long -> v; is Double -> v.toLong(); else -> 0L } }
-        return Evento(tipo, titulo, cuerpo, ts, (o["sesion"] as? String)?.take(80), numero("vuelta"), numero("aid"))
+        return Evento(tipo, titulo, cuerpo, ts, (o["sesion"] as? String)?.take(80), numero("vuelta"), numero("aid"), (o["sobre"] as? String)?.takeIf { SOBRE.matches(it) })
     }
 
     /** Solo se avisa si su tipo está encendido (que sea nuevo lo decide [Memoria]). */

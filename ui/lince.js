@@ -11,8 +11,10 @@ import {crearSesiones3d} from '/sesiones3d.js';
 import {notasEnChat} from '/notas-chat.js';
 import {crearDuelo} from '/duelo.js';
 import {crearAsteroides} from '/asteroides.js';
+import {crearMotas, glowTextura, aroTextura} from '/motas3d.js';
 import {crearVisuales} from '/visuales.js';
 import {crearMonitor} from '/monitor.js';
+import {montarHub} from '/hub.js';
 import {crearEditor} from '/editor.js';
 import {crearCuotas} from '/cuotas.js';
 let VIS = null; // visuales v30 (palabras, resultado flotante, larga exposición, destello, cielo, cámara directora)
@@ -131,6 +133,97 @@ function cargarDocks() {
   }
   return out;
 }
+// Vista Hub: el equipo como terminal en lugar del 3D. Mientras se ve, el bucle 3D no dibuja (la GPU descansa).
+const HUB = montarHub($('hub-lienzo'), {alElegir: id => hubAbrir(id)});
+function verHub(si) {
+  $('hub-centro').hidden = !si; $('btn-hub').setAttribute('aria-pressed', String(si)); ls.set('lince.vista-hub', si);
+  M.pausado = si;
+  if (si) { const c = $('hub-centro'); c.classList.remove('enciende'); void c.offsetWidth; c.classList.add('enciende'); M.cine?.parar(); HUB.pintar(); hubFirma = ''; hubPintar(); $('hub-txt').focus(); }
+}
+$('btn-hub').addEventListener('click', () => verHub($('hub-centro').hidden));
+// Botón «Servidor»: el Lince del servidor en otra ventana (túnel SSH al puerto 7880). Dentro de esa ventana no se muestra.
+const EN_SERVIDOR = location.port === '7880';
+if (EN_SERVIDOR) { $('btn-servidor').hidden = true; document.title = 'Lince del servidor'; }
+$('btn-servidor').addEventListener('click', async () => {
+  const b = $('btn-servidor'); if (b.disabled) return;
+  b.disabled = true; b.classList.add('piensa'); avisoFlotante('Conectando con el servidor…');
+  try {
+    const r = await fetch('/api/servidor-remoto/abrir', {method: 'POST'});
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) avisoFlotante(j.error || `No se pudo abrir el servidor (${r.status}).`, true);
+    else avisoFlotante('Lince del servidor abierto en otra ventana.');
+  } catch (e) { avisoFlotante(`No se pudo abrir el servidor: ${e.message}`, true); }
+  finally { b.disabled = false; b.classList.remove('piensa'); }
+});
+// Clic en el director o /chat: al chat. Clic en un agente o /agente <nombre>: su actividad. Ambos salen del Hub.
+// Todo se abre dentro del Hub, en un panel de terminal: chat, lista de agentes o la actividad de uno.
+let hubVer = null, hubFirma = '', hubPrev = {clave: '', n: 0};
+function hubAbrir(id) { hubPanel(!id || id === cfg.director ? {tipo: 'chat'} : {tipo: 'agente', id}); }
+function hubPanel(v) {
+  hubVer = v; hubFirma = ''; $('hub-panel').hidden = !v;
+  for (const b of $('hub-centro').querySelectorAll('.hub-barra [data-h=chat], .hub-barra [data-h=agentes]')) b.setAttribute('aria-pressed', String(b.dataset.h === v?.tipo));
+  hubPintar(); HUB.pintar();
+}
+const ESTADO_HUB = {inactivo: '○', pensando: '◐', trabajando: '●', esperando: '◌', necesita_ayuda: '!', fallo: '✖'};
+function hubPintar() {
+  if (!hubVer || $('hub-centro').hidden) return;
+  const box = $('hub-flujo'), v = hubVer;
+  const datos = v.tipo === 'chat' ? S.chat.filter(e => e.t === 'chat' && e.texto).slice(-200)
+    : v.tipo === 'agente' ? (S.logs.get(v.id) ?? []).slice(-300) : cfg.agentes;
+  const firma = v.tipo + (v.id ?? '') + datos.length + (datos.at(-1)?.texto?.length ?? 0) + [...S.est.values()].join();
+  if (firma === hubFirma) return; // nada nuevo: no se redibuja
+  hubFirma = firma;
+  const pegado = box.scrollHeight - box.scrollTop - box.clientHeight < 40, clave = v.tipo + (v.id ?? '');
+  const nuevos = hubPrev.clave === clave && v.tipo !== 'agentes' ? Math.max(0, datos.length - hubPrev.n) : 0;
+  hubPrev = {clave, n: datos.length};
+  $('hub-form').classList.toggle('piensa', ['pensando', 'trabajando'].includes(S.est.get(cfg.director)));
+  box.replaceChildren();
+  if (v.tipo === 'chat') {
+    $('hub-panel-tit').textContent = '┌ CHAT · director';
+    for (const e of datos) box.append(h('div', {class: e.de === 'usuario' ? 'yo' : 'dir', text: (e.de === 'usuario' ? 'tú > ' : 'director > ') + e.texto}));
+    if (!datos.length) box.append(h('div', {class: 'sis', text: 'Sin mensajes. Escribe abajo para hablar con el director.'}));
+  } else if (v.tipo === 'agente') {
+    $('hub-panel-tit').textContent = '┌ ' + (cfg.porId.get(v.id)?.nombre ?? v.id).toUpperCase() + ' · ' + (S.est.get(v.id) ?? 'inactivo');
+    for (const f of datos) box.append(filaDom(f));
+    if (!datos.length) box.append(h('div', {class: 'sis', text: 'Sin actividad todavía.'}));
+  } else {
+    $('hub-panel-tit').textContent = '┌ AGENTES';
+    for (const a of datos) box.append(h('button', {type: 'button', class: 'hub-ag', onclick: () => hubAbrir(a.id),
+      text: `${ESTADO_HUB[S.est.get(a.id)] ?? '○'} ${a.nombre.padEnd(16)} ${S.est.get(a.id) ?? 'inactivo'}`}));
+  }
+  if (nuevos) for (const el of [...box.children].slice(-nuevos)) el.classList.add('nuevo');
+  if (pegado || v.tipo !== 'agente') box.scrollTop = box.scrollHeight;
+}
+setInterval(hubPintar, 400); // barato: compara una firma y solo redibuja si cambió
+$('hub-centro').querySelector('.hub-barra').addEventListener('click', e => {
+  const k = e.target.closest('[data-h]')?.dataset.h;
+  if (k === '3d') verHub(false);
+  else if (k === 'pausa') e.target.setAttribute('aria-pressed', String(HUB.pausar()));
+  else if (k) hubPanel(hubVer?.tipo === k ? null : {tipo: k});
+});
+$('hub-panel').querySelector('[data-h=cerrar]').addEventListener('click', () => hubPanel(null));
+const HUB_AYUDA = 'Comandos: /chat · /agentes · /agente <nombre> · /3d · /pausa · /ayuda. Lo demás va al director.';
+// Desde el Hub se habla con el director igual que desde el chat (mismo envío).
+$('hub-form').addEventListener('submit', e => {
+  e.preventDefault();
+  const i = $('hub-txt'), v = i.value.trim(); if (!v) return; i.value = '';
+  const [cmd, ...resto] = v.split(/\s+/), arg = resto.join(' ').toLowerCase();
+  if (cmd === '/chat') hubAbrir(null);
+  else if (cmd === '/agentes') hubPanel({tipo: 'agentes'});
+  else if (cmd === '/3d') verHub(false);
+  else if (cmd === '/pausa') avisoFlotante(HUB.pausar() ? 'Hub en pausa.' : 'Hub en marcha.');
+  else if (cmd === '/ayuda') avisoFlotante(HUB_AYUDA);
+  else if (cmd === '/agente') {
+    const a = cfg.agentes.find(a => a.id.toLowerCase() === arg || a.nombre.toLowerCase().startsWith(arg));
+    if (arg && a) hubAbrir(a.id); else avisoFlotante('No hay un agente con ese nombre.', true);
+  } else if (v.startsWith('/') && !v.includes(' ') && cmd.length < 12) avisoFlotante(HUB_AYUDA, true);
+  else { $('txt').value = v; enviar(); if (!hubVer) hubPanel({tipo: 'chat'}); }
+  i.focus();
+});
+// Esc: primero cierra el panel; con el panel cerrado, vuelve al 3D.
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('hub-centro').hidden) { e.preventDefault(); e.stopImmediatePropagation(); if (hubVer) hubPanel(null); else verHub(false); } }, true);
+// Un clic en el dibujo o en el panel no debe dejarte sin dónde escribir (salvo si seleccionas texto).
+$('hub-centro').addEventListener('click', e => { if (!e.target.closest('button, input') && !getSelection().toString()) $('hub-txt').focus(); });
 const AG = crearAgentes({caja: $('agentes'), h, abrirModal, confirmar, avisar: t => avisoFlotante(t, true),
   sesionActiva: () => activa?.id, visible: () => moduloVisible('agentes'), elegir: id => M.verSistema?.(id), antesDeLanzar: (id, si) => M.hijos?.reservar(id, si), alLanzar: animarLanzamiento,
   alVerArchivados: () => AG.cargar(),
@@ -449,13 +542,6 @@ M.calidadEscena = () => PREFS?.apariencia.constelacion_calidad ?? 3;
 /** Nivel de gráficos que ve el usuario: 1 bajo (calidad 1–2), 2 medio (3), 3 alto (4–5). Decide qué animaciones corren. */
 M.nivel = () => { const c = M.calidadEscena(); return c <= 2 ? 1 : c >= 4 ? 3 : 2; };
 
-function glowTextura() {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d'), gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.25, 'rgba(255,255,255,.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
-}
 function miraTextura() {
   const c = document.createElement('canvas'); c.width = c.height = 128;
   const g = c.getContext('2d'); g.strokeStyle = '#E59A38'; g.lineWidth = 6;
@@ -463,12 +549,6 @@ function miraTextura() {
     const x = sx ? 118 : 10, y = sy ? 118 : 10, dx = sx ? -34 : 34, dy = sy ? -34 : 34;
     g.beginPath(); g.moveTo(x + dx, y); g.lineTo(x, y); g.lineTo(x, y + dy); g.stroke();
   }
-  return new THREE.CanvasTexture(c);
-}
-
-function aroTextura() {
-  const c = document.createElement('canvas'); c.width = c.height = 128;
-  const g = c.getContext('2d'); g.strokeStyle = '#fff'; g.lineWidth = 5; g.beginPath(); g.arc(64, 64, 58, 0, 6.2832); g.stroke();
   return new THREE.CanvasTexture(c);
 }
 
@@ -519,7 +599,7 @@ async function iniciar3D() {
   scene.add(new THREE.AmbientLight(0xffffff, 1.1));
   const sol = new THREE.DirectionalLight(0xffffff, 1.6); sol.position.set(150, 250, 200); scene.add(sol);
 
-  const glow = glowTextura();
+  const glow = glowTextura(THREE);
   const halo = (color, escala, op) => {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: glow, color, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false}));
     sp.scale.setScalar(escala); return sp;
@@ -563,9 +643,9 @@ async function iniciar3D() {
     return b;
   };
   const D_REF = camera.position.length();
-  const aroTex = aroTextura();
+  const aroTex = aroTextura(THREE);
   // El sistema del Director principal (los apagados también orbitan: quedan atenuados, no desaparecen). Los hijos usan lo mismo.
-  const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => mota(...a), reducir: () => reducir, D_REF};
+  const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => motas.mota(...a), reducir: () => reducir, D_REF};
   // Tareas en cola como rocas de un cinturón exterior (v27): una sola malla instanciada para toda la escena.
   base.asteroides = M.asteroides = crearAsteroides({THREE, padre: scene, max: 40, reducir: () => reducir});
   /* Silueta de Hermes (caduceo alado) dibujada aquí: sin descargar nada. Blanca sobre transparente; el orbe la tiñe de sombra. */
@@ -591,7 +671,7 @@ async function iniciar3D() {
   // Los directores hijos viven en esta misma escena, en un anillo amplio alrededor.
   const modeloDe = id => cfg.modelos.find(m => m.id === id);
   const hijos = crearHijos({...base, scene, elegir: id => M.verSistema(id), ficha: (id, sub) => AG.fichaOrbe(id, sub), colorModelo: id => modeloDe(id)?.color ? colorOk(modeloDe(id).color) : null,
-    nombreModelo: id => modeloDe(id)?.etiqueta || modeloDe(id)?.nombre || id, verArchivados: () => AG.verArchivados()});
+    nombreModelo: id => modeloDe(id)?.etiqueta || modeloDe(id)?.nombre || id, verArchivados: () => AG.verArchivados(), estudio: abrirEstudio});
   M.hijos = hijos;
   // Un sistema por pestaña (chat): la primera es el principal; `sis` es el de la pestaña visible y recibe todo lo que pasa en vivo.
   const ses3d = crearSesiones3d({...base, scene});
@@ -634,41 +714,11 @@ async function iniciar3D() {
   const colores = {ambar: new THREE.Color(AMBAR), berm: new THREE.Color(BERM)};
   const v1 = new THREE.Vector3(), v2 = new THREE.Vector3(), cero = new THREE.Vector3();
 
-  // ---- motas: una sola nube de puntos reutilizable para la estela de las órdenes y las chispas del fin de tarea ----
-  // Anillo fijo: nada se crea ni se libera por cuadro. Cada mota se apaga bajando su color hacia negro (mezcla aditiva).
-  const NP = 512, mPos = new Float32Array(NP * 3), mCol = new Float32Array(NP * 3), mBase = new Float32Array(NP * 3), mVel = new Float32Array(NP * 3);
-  const mT0 = new Float32Array(NP).fill(-9), mVida = new Float32Array(NP).fill(1);
-  const mGeo = new THREE.BufferGeometry();
-  mGeo.setAttribute('position', new THREE.BufferAttribute(mPos, 3).setUsage(THREE.DynamicDrawUsage));
-  mGeo.setAttribute('color', new THREE.BufferAttribute(mCol, 3).setUsage(THREE.DynamicDrawUsage));
-  // Suma luz sin tocar el alfa del lienzo (que es transparente): con AdditiveBlending la mota que se apaga quedaba como punto negro.
-  const nube = new THREE.Points(mGeo, new THREE.PointsMaterial({size: 3.4, sizeAttenuation: false, vertexColors: true, transparent: true, depthWrite: false,
-    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
-    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor}));
-  nube.frustumCulled = false; scene.add(nube);
-  let mSig = 0, mVivas = 0;
-  const mota = (x, y, z, vx, vy, vz, c, vida) => {
-    const i = mSig, j = i * 3; mSig = (i + 1) % NP;
-    mPos[j] = x; mPos[j + 1] = y; mPos[j + 2] = z; mVel[j] = vx; mVel[j + 1] = vy; mVel[j + 2] = vz;
-    mBase[j] = c.r; mBase[j + 1] = c.g; mBase[j + 2] = c.b; mT0[i] = M.t; mVida[i] = vida;
-  };
-  const motasAlDia = (t, dt) => {
-    const antes = mVivas; mVivas = 0;
-    for (let i = 0; i < NP; i++) {
-      const k = (t - mT0[i]) / mVida[i], j = i * 3;
-      if (k >= 1) { if (mCol[j] || mCol[j + 1] || mCol[j + 2]) mCol[j] = mCol[j + 1] = mCol[j + 2] = 0; continue; }
-      mVivas++;
-      const f = (1 - k) * (1 - k), fr = 1 - Math.min(1, 2.2 * dt); // frena un poco: las chispas se abren y se quedan
-      mVel[j] *= fr; mVel[j + 1] *= fr; mVel[j + 2] *= fr;
-      mPos[j] += mVel[j] * dt; mPos[j + 1] += mVel[j + 1] * dt; mPos[j + 2] += mVel[j + 2] * dt;
-      mCol[j] = mBase[j] * f; mCol[j + 1] = mBase[j + 1] * f; mCol[j + 2] = mBase[j + 2] * f;
-    }
-    if (mVivas || antes) { mGeo.attributes.position.needsUpdate = true; mGeo.attributes.color.needsUpdate = true; }
-  };
+  const motas = crearMotas(THREE, scene, M); // la estela de las órdenes y las chispas del fin de tarea
   M.pulso = (id, color, reversa, etiqueta = '', falla = false) => sis.pulso(id, color, reversa, etiqueta, falla);
   M.limpiarPulsos = () => {
     sis.limpiar();
-    mT0.fill(-9); mCol.fill(0); mGeo.attributes.color.needsUpdate = true; // sin chispas ni estelas de otra pestaña
+    motas.limpiar(); // sin chispas ni estelas de otra pestaña
   };
   M.escribe = id => sis.escribe(id);
   M.archivo = (id, ruta) => sis.archivo(id === cfg.director ? sis.nucleo.id : id, recortar(ruta.split('/').pop(), 26));
@@ -711,8 +761,9 @@ async function iniciar3D() {
     ray.setFromCamera(ptr, camera);
     const sonda = ray.intersectObjects(hijos.sondasEnOrbita(), false)[0]?.object.userData.entrega;
     if (sonda) return {entrega: sonda}; // una Voyager en órbita: trae una entrega por revisar
-    const hit = ray.intersectObjects(objetivos(), false)[0]?.object;
+    const hit = ray.intersectObjects([...objetivos(), ...hijos.hubbles()], false)[0]?.object;
     if (!hit) return undefined;
+    if (hit.userData.estudio) return {estudio: hit.userData.estudio}; // el Hubble: abre el Estudio de ese agente
     if (hit === M.nucleo.mesh) return cfg.director;
     const mio = [...M.nodos.values()].find(nd => nd.mesh === hit)?.id;
     if (mio) return mio;
@@ -727,6 +778,7 @@ async function iniciar3D() {
     if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 5 || performance.now() - d.t > 500) return;
     const id = golpe(e);
     if (id?.entrega) AG.disco(id.entrega);
+    else if (id?.estudio) abrirEstudio(id.estudio);
     else if (id?.sesion) activar(id.sesion);
     else if (id?.sistema) AG.fichaOrbe(id.sistema, id.sub); // un orbe de un sistema hijo: su ficha (el viaje queda en «Ir al sistema»)
     else if (id) S.sel === id && !S.filtro && !S.doc ? cerrarInspector() : abrirInspector(id);
@@ -953,7 +1005,7 @@ async function iniciar3D() {
   };
   let ultimoCuadro = 0, cuadros = 0, ventana = performance.now(), dtMedio = 1 / 60;
   renderer.setAnimationLoop(() => {
-    if (document.hidden) return;
+    if (document.hidden || M.pausado) return;
     const ahora = performance.now();
     // Tope: el de la calidad baja; si no, 60 (un monitor de 144 Hz no dibuja 144 veces la misma escena) y 30 si usas otra
     // ventana (Lince a la vista en otro monitor sigue animado, a mitad de costo de GPU).
@@ -977,7 +1029,7 @@ async function iniciar3D() {
     const enCola = (S.cola?.length ?? 0) + [...sis.nodos.values()].filter(nd => nd.estado === 'esperando').length;
     M.asteroides.fijar('principal', {centro: sis.centro, n: M.calidadEscena() >= 2 ? enCola : 0, color: 0xE59A38, radio: 350});
     M.asteroides.cuadro(t, dt);
-    motasAlDia(t, dt);
+    motas.cuadro(t, dt);
     avanzarVuelo();
     VIS.cuadro(t);
     for (const c of constelaciones()) c.cuadro(t);
@@ -1101,6 +1153,7 @@ async function iniciar3D() {
   }
   AG.alCambiar(lista => {
     hijos.actualizar(agrupar(lista));
+    $('btn-estudio').hidden = !cfg.estudio || hijos.hubbles().length > 0; // con un Hubble en órbita, el botón es él
     // Los hijos están lejos: solo entonces hace falta ver más allá.
     const far = hijos.ids().length ? 20000 : 9000;
     if (camera.far !== far) { camera.far = far; camera.updateProjectionMatrix(); }
@@ -2624,6 +2677,7 @@ $('hist-carpeta').addEventListener('change', cargarHistorial);
   const previo = S; S = o.S; // los datos van a la sesión del evento; la UI solo se toca si es la visible
   try {
     const vivo = Date.now() - e.ts < 3000;
+    if (o === activa) HUB.motor.evento(e, vivo);
     if (e.n !== undefined && (S.primerN === null || e.n < S.primerN)) S.primerN = e.n;
     switch (e.t) {
       case 'historial':
@@ -2895,6 +2949,7 @@ function añadirSesion(v) {
 function activar(id) {
   const o = sesiones.get(id); if (!o) return;
   activa = o; S = o.S; ls.set('lince.activa', id);
+  HUB.motor.reiniciar(S.est, o.carpeta?.split(/[\\/]/).pop());
   if (M.ok) M.cambiarSesion(); // antes de repintar: los nodos que se pintan son los del sistema de esta pestaña
   renderTabs(); reconstruir();
   if (moduloVisible('agentes')) AG.pintar(); // la lista de directores marca la pestaña visible
@@ -2913,7 +2968,7 @@ function reconstruir() {
   for (const a of cfg.agentes) if (!S.est.has(a.id)) S.est.set(a.id, 'inactivo');
   repintarNodos(); actualizarCuotas(); pintarChipDir(); pintarMem(); pintarBit(); mcpUi.data && renderMcp();
   renderPreview(); cargarFrame(); cargarVisor();
-  document.title = `${activa.nombre} · Lince`;
+  document.title = `${activa.nombre} · ${location.port === '7880' ? 'Lince del servidor' : 'Lince'}`;
   cargarMemoria();
   pintarGasto(); cargarGasto();
   alMostrarTodos();
@@ -3475,6 +3530,12 @@ function avisoEntrega(e) {
   AG.cargar();
 }
 $('btn-config').addEventListener('click', () => abrirConfiguracion());
+/** El Estudio de video en su pestaña, junto a la del 3D. `agente`: en cuál de sus agentes se abre. */
+async function abrirEstudio(agente = '') {
+  const r = await pedir('/api/estudio', 'POST');
+  if (await oAviso(r)) EDITOR.abrirWeb((await r.json()).url + (agente && '#' + agente), 'Estudio');
+}
+$('btn-estudio').addEventListener('click', () => abrirEstudio());
 $('chat-3d').addEventListener('click', verConversacionEn3D);
 $('chat-nota').addEventListener('click', async () => {
   if (!activa) return;
@@ -3646,6 +3707,7 @@ async function refrescarEquipo(ev) {
     cfg.director = r.director; cfg.directorModelo = r.director_modelo ?? null; cfg.directorRespaldo = r.director_respaldo ?? null; cfg.orquestador = r.orquestador ?? '';
     cfg.agentes = r.agentes; cfg.modelos = r.modelos ?? [];
     cfg.porId = new Map(r.agentes.map(a => [a.id, a]));
+    HUB.motor.equipo(cfg.agentes, cfg.director);
   } catch { return; }
   pintarChipDir();
   if (!$('menu-dir').hidden) pintarMenuDir();
@@ -3757,8 +3819,9 @@ window.__carga?.paso('cargando sesiones…');
 try {
   const r = await (await fetch('/api/agentes')).json();
   cfg.director = r.director; cfg.directorModelo = r.director_modelo ?? null; cfg.orquestador = r.orquestador ?? '';
-  cfg.agentes = r.agentes; cfg.modelos = r.modelos ?? []; cfg.carpetaDefecto = r.carpeta_defecto;
+  cfg.agentes = r.agentes; cfg.modelos = r.modelos ?? []; cfg.carpetaDefecto = r.carpeta_defecto; cfg.estudio = r.estudio; $('btn-estudio').hidden = !r.estudio;
   cfg.porId = new Map(r.agentes.map(a => [a.id, a]));
+  HUB.motor.equipo(cfg.agentes, cfg.director);
   pintarChipDir();
 } catch (e) {
   msgs.append(h('p', {class: 'vacio', text: 'No se pudo leer /api/agentes: ' + e.message}));
@@ -3817,4 +3880,5 @@ const ultima = ls.get('lince.activa');
 activar(sesiones.has(ultima) ? ultima : [...sesiones.keys()][0]);
 setTimeout(() => avisoCarpetaLince(activa), 1500); // una vez por carpeta: «Seguir igual» la recuerda
 if (ls.get('lince.solo', false)) setSolo(true);
+if (ls.get('lince.vista-hub', false)) verHub(true);
 if (PREFS?.general.abrir_al_iniciar === 'nueva' && !sessionStorage.getItem('lince.inicio-hecho')) { sessionStorage.setItem('lince.inicio-hecho', '1'); modalNueva(); }

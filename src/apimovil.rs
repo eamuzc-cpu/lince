@@ -87,7 +87,7 @@ pub fn al_salir() {
 fn vista(est: &Compartido) -> Value {
     let d = est.remoto.datos();
     let diag = est.remoto.diag.lock().unwrap_or_else(PoisonError::into_inner).clone();
-    let dispositivos: Vec<Value> = d.dispositivos.iter().map(|x| json!({"id": x.id, "nombre": x.nombre, "modelo": x.modelo, "creado": x.creado, "visto": x.visto})).collect();
+    let dispositivos: Vec<Value> = d.dispositivos.iter().map(|x| json!({"id": x.id, "nombre": x.nombre, "modelo": x.modelo, "creado": x.creado, "visto": x.visto, "editar": x.editar})).collect();
     json!({"activo": d.activo, "quitar_serve_al_cerrar": d.quitar_serve_al_cerrar, "leer_notas": !d.bloquear_notas, "tailscale": diag, "dispositivos": dispositivos})
 }
 
@@ -157,6 +157,19 @@ pub async fn vincular(State(est): State<Compartido>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+pub struct Permitir {
+    permitir: bool,
+}
+
+pub async fn permitir_edicion(State(est): State<Compartido>, Path(id): Path<String>, Json(p): Json<Permitir>) -> Response {
+    match est.remoto.permitir_edicion(&id, p.permitir) {
+        Ok(true) => Json(vista(&est)).into_response(),
+        Ok(false) => err(StatusCode::NOT_FOUND, "dispositivo desconocido"),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 pub async fn revocar(State(est): State<Compartido>, Path(id): Path<String>) -> Response {
     match est.remoto.revocar(&id) {
         Ok(true) => Json(vista(&est)).into_response(),
@@ -182,7 +195,7 @@ pub async fn tailscale_login(State(est): State<Compartido>) -> Response {
 pub async fn yo(State(est): State<Compartido>, remoto: Option<Extension<ClienteRemoto>>) -> Response {
     let Some(Extension(c)) = remoto else { return StatusCode::NOT_FOUND.into_response() };
     match est.remoto.datos().dispositivos.into_iter().find(|d| d.id == c.0) {
-        Some(d) => Json(json!({"nombre": d.nombre, "modelo": d.modelo, "creado": d.creado})).into_response(),
+        Some(d) => Json(json!({"nombre": d.nombre, "modelo": d.modelo, "creado": d.creado, "editar": d.editar})).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -298,7 +311,9 @@ pub async fn archivo(Path(archivo): Path<String>) -> Response {
         "escena.js" => fijo(JS, include_bytes!("../ui/movil/escena.js")),
         "cerebros.js" => fijo(JS, include_bytes!("../ui/movil/cerebros.js")),
         "ajustes.js" => fijo(JS, include_bytes!("../ui/movil/ajustes.js")),
+        "codigo.js" => fijo(JS, include_bytes!("../ui/movil/codigo.js")),
         "agentes.js" => fijo(JS, include_bytes!("../ui/movil/agentes.js")),
+        "hub.js" => fijo(JS, include_bytes!("../ui/hub.js")),
         "movil.css" => fijo("text/css; charset=utf-8", include_bytes!("../ui/movil/movil.css")),
         // El alcance incluye `/movil` sin barra final.
         "sw.js" => ([(header::CONTENT_TYPE, JS), (header::HeaderName::from_static("service-worker-allowed"), "/movil")], include_str!("../ui/movil/sw.js")).into_response(),

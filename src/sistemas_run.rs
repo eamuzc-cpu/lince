@@ -986,7 +986,8 @@ fn reportar(est: &Estado, vivo: &Arc<Vivo>) {
         Fase::Pausado => ("aprobacion", "Un sistema quedó en pausa"),
         _ => ("aprobacion", "Un sistema espera tu decisión"),
     };
-    origen.avisar_movil(tipo, titulo, &s.nombre);
+    let clase = if s.fase == Fase::Espera { "entrega" } else { "sistema" };
+    origen.avisar_movil(tipo, titulo, &s.nombre, &format!("{clase}:{}", s.id));
     let entrega = s.entrega.map(|e| format!("\nResumen: {}\nArchivos: {}\nEvidencia: {}", e.resumen.chars().take(1200).collect::<String>(), e.archivos.join(", "), if e.evidencia.is_empty() { "sin evidencia" } else { "tests adjuntos" })).unwrap_or_default();
     let numeros = crate::mejora::resumen(&s.metricas);
     let retro = match numeros.last() {
@@ -1512,12 +1513,22 @@ pub async fn editar(est: &Compartido, id: &str, texto: &str, quien: &str) -> Res
     let principal = est.config_fresca();
     let mut s = l(&vivo.datos).clone();
     let mcp = match &edicion.usar_mcp {
-        Some(_) if s.importado.is_some() => return Err("un sistema importado usa los MCP de su agente: cámbialos por subagente".into()),
-        Some(pedidos) => Some(mcp_validos(est, pedidos)?),
+        // Los que ya traía un importado valen aunque no estén en `mcp/`; los nuevos, solo registrados.
+        Some(pedidos) => {
+            let suyos = s.importado.as_ref().map(|i| i.mcp.clone()).unwrap_or_default();
+            let (ya, otros): (Vec<String>, Vec<String>) = pedidos.iter().cloned().partition(|m| suyos.contains(m));
+            Some(ya.into_iter().chain(mcp_validos(est, &otros)?).collect::<Vec<String>>())
+        }
         None => None,
     };
     let mut cambios = crate::editar_sistema::aplicar(&principal, &mut s, &edicion)?;
-    if let Some(m) = mcp.filter(|m| *m != s.mcp) {
+    if s.importado.is_some() {
+        if let Some(m) = &mcp
+            && crate::importados::cambiar_mcp(&mut s, m)?
+        {
+            cambios.push(if m.is_empty() { "quien produce se queda sin MCP".into() } else { format!("quien produce usa MCP: {}", m.join(", ")) });
+        }
+    } else if let Some(m) = mcp.filter(|m| *m != s.mcp) {
         cambios.push(if m.is_empty() { "sus subagentes se quedan sin MCP".into() } else { format!("sus subagentes usan MCP: {}", m.join(", ")) });
         s.mcp = m;
     }
@@ -1722,7 +1733,7 @@ pub async fn listar(State(est): State<Compartido>) -> Json<Value> {
         })
         .collect();
     let modelos: Vec<Value> = cfg.modelos.iter().map(|m| json!({"id": m.id, "nombre": m.nombre, "puede_dirigir": m.puede_dirigir, "costo": m.costo})).collect();
-    Json(json!({"sistemas": lista, "modelos": modelos, "mcp": mcp_definidos(&est), "max_activos": MAX_ACTIVOS, "max_ordenes": sistemas::MAX_ORDENES_SUB}))
+    Json(json!({"sistemas": lista, "modelos": modelos, "mcp": mcp_definidos(&est), "max_activos": MAX_ACTIVOS, "max_ordenes": sistemas::MAX_ORDENES_SUB, "max_ordenes_medios": sistemas::MAX_ORDENES_MEDIOS}))
 }
 
 #[derive(Deserialize)]

@@ -1,5 +1,20 @@
 # Novedades
 
+## 2.1.0 · 14 de diciembre de 2026
+
+### Lince en tu servidor
+
+- **Versión para servidor Linux** en un contenedor aislado (3 GB, 1 núcleo, sin puertos publicados) que trabaja con el PC apagado. Guía en `servidor/LEEME.md`.
+- **Botón «Servidor»** en la barra: abre el Lince del servidor, con 3D, en otra ventana, por un túnel SSH. Son las mismas sesiones que ves en el teléfono.
+- **Los archivos vuelven solos al PC:** espejo de lo nuevo o cambiado cada 10 minutos, sin pisar lo que editaste en el PC.
+- **Limpieza diaria y protección:** borra lo regenerable sin uso, entrega al PC lo de sesiones cerradas y detiene a los agentes si al servidor le falta RAM o disco. Nunca borra algo sin entregar.
+- Gemini, DeepSeek y los modelos de NVIDIA también funcionan en el servidor.
+
+### Equipo y teléfono
+
+- **Tres agentes nuevos** de NVIDIA: Visión y UI (Nemotron 3.5 Super VL), Analista (Step 5) y Código Rápido (Laguna XS 2.1).
+- **Hub** con todos los agentes (en filas de 4) y un logo propio para cada modelo.
+- **App del teléfono renovada:** íconos dibujados, una sola barra con indicador, tarjetas de agentes cortas y títulos claros.
 ## 2.0.0 · 12 de diciembre de 2026
 
 Lince ya no solo dirige agentes: ahora también es un **entorno de programación (IDE)**. Lees, escribes, comparas, buscas y ejecutas

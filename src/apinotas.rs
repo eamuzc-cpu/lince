@@ -68,8 +68,8 @@ fn escribible(ruta: &Ruta, boveda: &Ruta, excluidas: &[PathBuf]) -> Option<std::
         return None;
     }
     let (real, base) = (crate::fs::normalizar(ruta)?, crate::fs::normalizar(boveda)?);
-    let k = |p: &Ruta| p.to_string_lossy().to_lowercase();
-    let dentro = |c: &Ruta| k(&real).starts_with(&format!("{}\\", k(c).trim_end_matches('\\')));
+    let k = |p: &Ruta| p.to_string_lossy().replace('\\', "/").to_lowercase();
+    let dentro = |c: &Ruta| k(&real).starts_with(&format!("{}/", k(c).trim_end_matches('/')));
     let nombre = real.file_name()?.to_string_lossy().into_owned();
     (dentro(&base) && !excluidas.iter().any(|x| dentro(x)) && nombre.to_lowercase().ends_with(".md") && !crate::vista::es_sensible(&nombre)).then_some(m)
 }

@@ -55,6 +55,13 @@ fn prohibida_compara_por_componentes_y_sin_mayusculas() {
 }
 
 #[test]
+fn prohibida_alcanza_lo_de_adentro_con_rutas_de_linux() {
+    let protegidas = [PathBuf::from("/data/Lince")];
+    assert!(prohibida(Path::new("/data/Lince/memoria/lince.db"), &protegidas));
+    assert!(!prohibida(Path::new("/data/Lince-otro/x"), &protegidas) && !prohibida(Path::new("/trabajo/x"), &protegidas));
+}
+
+#[test]
 fn prohibida_sirve_con_varias_carpetas_protegidas() {
     let protegidas = vec![PathBuf::from(r"C:\orq"), PathBuf::from(r"D:\Datos\Lince")];
 

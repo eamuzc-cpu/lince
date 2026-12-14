@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Atajos al mantener pulsado el icono. Pasan por ArranqueActivity (que comprueba el vínculo) con el extra «atajo». -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="orden" android:enabled="true" android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/atajo_orden">
+        <intent android:action="android.intent.action.MAIN" android:targetPackage="cl.lince.movil" android:targetClass="cl.lince.movil.ArranqueActivity">
+            <extra android:name="atajo" android:value="orden" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="codigo" android:enabled="true" android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/atajo_codigo">
+        <intent android:action="android.intent.action.MAIN" android:targetPackage="cl.lince.movil" android:targetClass="cl.lince.movil.ArranqueActivity">
+            <extra android:name="atajo" android:value="codigo" />
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="agentes" android:enabled="true" android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/atajo_agentes">
+        <intent android:action="android.intent.action.MAIN" android:targetPackage="cl.lince.movil" android:targetClass="cl.lince.movil.ArranqueActivity">
+            <extra android:name="atajo" android:value="agentes" />
+        </intent>
+    </shortcut>
+</shortcuts>

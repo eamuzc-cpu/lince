@@ -393,7 +393,7 @@ fn leer_rechaza_traversal_afuera_sensibles_memoria_cuentas_y_tipos() {
     // `..` que sale de la bóveda y rutas absolutas de fuera.
     assert_eq!(codigo(leer(&bases, &orq, &datos, false, &b.join("..").join("fuera").join("secreto.md"))), 403);
     assert_eq!(codigo(leer(&bases, &orq, &datos, false, &d.join("fuera").join("secreto.md"))), 403);
-    assert_eq!(codigo(leer(&bases, &orq, &datos, false, Path::new(r"C:\Windows\win.ini"))), 403);
+    assert_eq!(codigo(leer(&bases, &orq, &datos, false, Path::new(if cfg!(windows) { r"C:\Windows\win.ini" } else { "/etc/passwd" }))), 403);
     // Archivos sensibles aunque estén dentro.
     for s in [".env", "lince.toml", "llave.pem"] {
         assert_eq!(codigo(leer(&bases, &orq, &datos, false, &b.join(s))), 403, "{s}");

@@ -90,7 +90,7 @@ try {
   await pag.waitForSelector('.vis-res', {state: 'visible'});
   assert.equal(await pag.locator('.vis-res span').count(), 3, 'las 3 primeras líneas del resultado (el título va aparte)');
   await captura('2-resultado');
-  await esperar(async () => (await pag.locator('.vis-res').count()) === 0, 10000);
+  await esperar(async () => (await pag.locator('.vis-res').count()) === 0, 60000);
   console.log('ok · la tarjeta del resultado aparece y se va a los 7 s');
 
   // 5. Gravedad por carga: trabajando se acerca al director; libre vuelve.

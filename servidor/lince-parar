@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""Detiene a todos los agentes del servidor (cada sesión) y apaga los sistemas automáticos. No borra nada."""
+import json
+import urllib.error
+import urllib.request
+
+U = "http://127.0.0.1:7878"
+post = lambda ruta: urllib.request.urlopen(urllib.request.Request(U + ruta, data=b"", method="POST"), timeout=20)  # noqa: E731
+n = 0
+for s in json.load(urllib.request.urlopen(U + "/api/sesiones", timeout=10)):
+    try:
+        post(f"/api/sesiones/{s['id']}/cancelar")
+        n += 1
+    except urllib.error.HTTPError as e:
+        if e.code != 409:  # 409: esa sesión no estaba haciendo nada
+            print(f"{s['nombre']}: no se pudo detener ({e.code})")
+try:
+    post("/api/sistemas/apagar")
+    print(f"Listo: {n} sesiones detenidas y sistemas automáticos apagados.")
+except OSError as e:
+    print(f"{n} sesiones detenidas; los sistemas no se pudieron apagar ({e}).")

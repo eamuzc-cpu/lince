@@ -171,14 +171,26 @@ pub fn resolver(carpeta: &Path, orq: &Path, segs: &[String]) -> Result<PathBuf, 
         return Err(ErrRuta::Fuera);
     }
     let dentro = real.strip_prefix(&base).map_err(|_| ErrRuta::Fuera)?;
-    let vedado = dentro.components().any(|c| {
+    let o = fs::normalizar(orq);
+    if vedado(dentro) || de_lince(&base, o.as_deref(), &real) { Err(ErrRuta::Fuera) } else { Ok(real) }
+}
+
+fn vedado(dentro: &Path) -> bool {
+    dentro.components().any(|c| {
         let n = c.as_os_str().to_string_lossy();
         n.eq_ignore_ascii_case(".git") || n.eq_ignore_ascii_case(".lince") || es_sensible(&n)
-    });
-    // Si la sesión contiene a Lince (o es Lince), su carpeta no se sirve; y sus datos nunca.
-    let o = fs::normalizar(orq);
-    let de_lince = o.as_ref().is_some_and(|o| (real.starts_with(o) && !base.starts_with(o)) || real.starts_with(o.join("memoria")));
-    if vedado || de_lince { Err(ErrRuta::Fuera) } else { Ok(real) }
+    })
+}
+
+/// Si la sesión contiene a Lince (o es Lince), su carpeta no se sirve; y sus datos nunca.
+fn de_lince(base: &Path, orq: Option<&Path>, real: &Path) -> bool {
+    orq.is_some_and(|o| (real.starts_with(o) && !base.starts_with(o)) || real.starts_with(o.join("memoria")))
+}
+
+/// Lo mismo que veda `resolver`, mirando solo el nombre: para listar sin tocar el disco por cada archivo. Al abrir manda `resolver`.
+pub fn filtro(carpeta: &Path, orq: &Path) -> impl Fn(&str) -> bool + use<> {
+    let (base, o) = (fs::normalizar(carpeta).unwrap_or_default(), fs::normalizar(orq).unwrap_or_else(|| orq.to_path_buf()));
+    move |rel| segmentos(rel).is_ok_and(|s| { let r: PathBuf = s.iter().collect(); !vedado(&r) && !de_lince(&base, Some(&o), &base.join(&r)) })
 }
 
 /// Codifica una ruta relativa para ponerla en una URL (cada trozo por separado).

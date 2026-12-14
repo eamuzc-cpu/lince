@@ -78,6 +78,10 @@ pub async fn sonda_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/sonda.js"))
 }
 
+pub async fn motas3d_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/motas3d.js"))
+}
+
 pub async fn asteroides_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/asteroides.js"))
 }
@@ -93,6 +97,10 @@ pub async fn hijos_js() -> Response {
 
 pub async fn sesiones3d_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/sesiones3d.js"))
+}
+
+pub async fn hub_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/hub.js"))
 }
 
 pub async fn monitor_js() -> Response {
@@ -180,6 +188,7 @@ vendor! {
     "xterm/addon-fit.mjs" => TIPO_JS,
     "ruff/ruff_wasm_bg.wasm" => "application/wasm",
     "xterm/xterm.css" => TIPO_CSS,
+    "codemirror/codemirror.mjs" => TIPO_JS, // el editor del teléfono
 }
 
 const TIPO_CSS: &str = "text/css; charset=utf-8";
@@ -225,8 +234,41 @@ pub async fn agentes(State(est): State<Compartido>) -> Json<Value> {
         "director_respaldo": cfg.respaldo_del_director(&cfg.director).map(|r| json!({"modelo_id": r.modelo_id, "modelo": r.modelo})),
         "agentes": todos,
         "modelos": modelos,
-        "carpeta_defecto": est.carpeta_defecto.to_string_lossy()
+        "carpeta_defecto": est.carpeta_defecto.to_string_lossy(),
+        "estudio": lanzador_estudio(&est).is_file()
     }))
+}
+
+/// Puerto fijo del Estudio (`PUERTO` en estudio-video/servidor.py).
+const ESTUDIO: &str = "127.0.0.1:48780";
+
+/// El acceso directo y no Estudio.pyw: hay equipos sin programa asociado a .pyw, y Windows preguntaría con qué abrirlo.
+/// Este arranca solo el servidor, sin ventana: Lince lo muestra en una pestaña.
+fn lanzador_estudio(est: &crate::Estado) -> PathBuf {
+    est.carpeta_defecto.join("estudio-video").join("Estudio en Lince.lnk")
+}
+
+/// Arranca el Estudio de video si hace falta y devuelve su dirección. Por el Explorador de Windows, así sigue vivo al cerrar Lince.
+/// Solo desde el PC: no está en `remoto::REMOTAS`.
+pub async fn estudio_abrir(State(est): State<Compartido>) -> Response {
+    let responde = || async { tokio::net::TcpStream::connect(ESTUDIO).await.is_ok() };
+    if !responde().await {
+        let ruta = lanzador_estudio(&est);
+        if !ruta.is_file() {
+            return (StatusCode::NOT_FOUND, "no encuentro el Estudio de video").into_response();
+        }
+        if let Err(e) = crate::obsidian::abrir(&format!("\"{}\"", ruta.display())) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, format!("no se pudo abrir el Estudio: {e}")).into_response();
+        }
+        let limite = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !responde().await {
+            if std::time::Instant::now() > limite {
+                return (StatusCode::GATEWAY_TIMEOUT, "el Estudio no respondió en 15 segundos").into_response();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+    }
+    Json(json!({"url": format!("http://{ESTUDIO}/")})).into_response()
 }
 
 // ---------- sesiones ----------
@@ -550,8 +592,11 @@ pub async fn cambios(State(est): State<Compartido>, Path(id): Path<String>) -> R
     }
 }
 
-pub async fn diff(State(est): State<Compartido>, Path(id): Path<String>, Query(q): Query<RutaQ>) -> Response {
+pub async fn diff(State(est): State<Compartido>, Path(id): Path<String>, Query(q): Query<RutaQ>, remoto: Option<Extension<ClienteRemoto>>) -> Response {
     let Ok(s) = buscar(&est, &id) else { return StatusCode::NOT_FOUND.into_response() };
+    if remoto.is_some() && !vista::filtro(&s.carpeta, &est.orq)(q.ruta.as_deref().unwrap_or_default()) {
+        return texto(StatusCode::FORBIDDEN, "ese archivo no se abre desde el teléfono");
+    }
     match git::diff(&s.carpeta, &q.ruta.unwrap_or_default()).await {
         Ok(d) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], d).into_response(),
         Err(e) => texto(StatusCode::BAD_REQUEST, e),

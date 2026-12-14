@@ -52,6 +52,7 @@ body.reducir #carga{transition:none}
 </script>
 <!-- Aquí y no en <head>: así la pantalla de carga se pinta sin esperar a la hoja grande. -->
 <link rel="stylesheet" href="/lince.css">
+<section class="hub-centro" id="hub-centro" aria-label="Hub: el equipo como terminal" hidden><nav class="hub-barra" aria-label="Hub"><button type="button" data-h="3d" title="Volver a la escena 3D (Esc)">[ 3D ]</button><button type="button" data-h="chat" title="Chat con el director">[ CHAT ]</button><button type="button" data-h="agentes" title="Agentes y su estado">[ AGENTES ]</button><button type="button" data-h="pausa" title="Pausar o seguir la animación">[ PAUSA ]</button><span class="hub-sello" aria-hidden="true">▚ LINCE · HUB</span></nav><div class="hub-cuerpo"><div class="hub-lienzo" id="hub-lienzo"></div><aside class="hub-panel" id="hub-panel" hidden><header><span id="hub-panel-tit"></span><button type="button" data-h="cerrar" aria-label="Cerrar el panel">[x]</button></header><div class="hub-flujo" id="hub-flujo" role="log"></div></aside></div><form class="hub-entrada" id="hub-form"><span aria-hidden="true">director &gt;</span><input id="hub-txt" autocomplete="off" spellcheck="false" aria-label="Mensaje al director" placeholder="Habla con el director · /ayuda para comandos · clic en un agente abre su actividad · Esc vuelve al 3D"></form></section>
 <header class="tabbar" id="tabbar">
   <div class="logo"><img src="/assets/logo.svg" alt="" width="18" height="18" draggable="false">LINCE</div>
   <div class="tabs" id="tabs" role="tablist" aria-label="Sesiones"></div>
@@ -83,6 +84,9 @@ body.reducir #carga{transition:none}
     <button type="button" class="conn" id="conn" data-e="gris" aria-haspopup="menu" aria-expanded="false" aria-label="Conexión y acceso móvil" title="Conexión con Lince · clic: Tailscale y acceso móvil"><i aria-hidden="true"></i><span id="conn-t">conectando</span><span class="conn-ts" id="chip-ts-t" hidden></span></button>
     <div class="menu" id="menu-ts" role="menu" hidden></div>
   </div>
+  <button type="button" class="tb-btn" id="btn-estudio" aria-label="Abrir el Estudio de video" title="Estudio de video" hidden>
+    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6.5 5.8v4.4L10.2 8z" fill="currentColor"/></svg>
+  </button>
   <button type="button" class="tb-btn" id="btn-config" aria-label="Configuración" title="Configuración">⚙</button>
   <div class="tb-desp" id="desp-paneles">
   <button type="button" class="tb-btn tb-desp-btn" aria-expanded="false" aria-controls="desp-paneles-items" aria-label="Paneles: mostrar u ocultar los cajones" title="Paneles (izquierdo Ctrl+B · abajo Ctrl+J · derecho Ctrl+Alt+B)">
@@ -107,6 +111,12 @@ body.reducir #carga{transition:none}
   <span class="tb-desp-items" id="desp-vistas-items">
   <button type="button" class="tb-btn" id="btn-solo" aria-pressed="false" aria-label="Solo 3D (Ctrl+.)" title="Solo 3D: esconde los paneles; púlsalo otra vez para volver a verlos (Ctrl+.)">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><ellipse cx="12" cy="12" rx="10" ry="4.2" fill="none" stroke="currentColor" stroke-width="1.6" transform="rotate(-25 12 12)"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg>
+  </button>
+  <button type="button" class="tb-btn" id="btn-hub" aria-pressed="false" aria-label="Vista Hub: el equipo como terminal en lugar del 3D" title="Hub: el equipo como terminal en lugar del 3D (ahorra GPU). Púlsalo otra vez para volver a las órbitas">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 10l3 2-3 2M12 15h5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+  </button>
+  <button type="button" class="tb-btn" id="btn-servidor" aria-label="Abrir el Lince del servidor" title="Servidor: abre en otra ventana el Lince del servidor, con sus sesiones (las mismas que ves en el teléfono). Sigue trabajando con el PC apagado">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="14" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 7h.01M7.5 17h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
   </button>
   <button type="button" class="tb-btn" id="btn-cine" aria-pressed="false" aria-label="Cine (Ctrl+Alt+C)" title="Cine: recorre Órbitas, cada sistema, Memoria, MCP, Historial y Archivos; da una vuelta lenta de 15 s en cada uno (Ctrl+Alt+C). Cualquier toque lo detiene">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="6" width="13" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 10.5 21 8v8l-5-2.5z" fill="currentColor"/></svg>

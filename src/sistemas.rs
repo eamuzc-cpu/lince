@@ -14,6 +14,9 @@ pub const MAX_SUBAGENTES: usize = 6;
 pub const MAX_ACTIVOS: usize = 3;
 /// Órdenes como mucho para un mismo subagente.
 pub const MAX_ORDENES_SUB: u32 = 8;
+/// Un sistema de medios (video) repite tomas y renders: necesita más, y respuestas largas.
+pub const MAX_ORDENES_MEDIOS: u32 = 60;
+pub const RESPUESTA_MEDIOS_S: u64 = 7200;
 pub const EN_COLA: &str = "en cola";
 const MAX_TEXTO: usize = 12_000; // el rol va en la línea de comandos: no puede crecer sin límite
 
@@ -26,7 +29,8 @@ pub struct Presupuesto {
 }
 
 pub const DEFECTO: Presupuesto = Presupuesto { turnos: 30, tokens: 1_500_000, minutos: 45 };
-pub const TOPES: Presupuesto = Presupuesto { turnos: 100, tokens: 5_000_000, minutos: 240 };
+/// Los tokens cuentan también lo releído de la caché (unos 200.000 por minuto de trabajo): 5 M se iban en 25 minutos.
+pub const TOPES: Presupuesto = Presupuesto { turnos: 400, tokens: 90_000_000, minutos: 2880 };
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -433,7 +437,7 @@ fn puesto(principal: &Config, plantilla: AgenteCfg, modelo: &str, es_director: b
 
 /// La configuración con la que corre un sistema: SU director y SU equipo, sobre el mismo catálogo.
 pub fn configuracion(principal: &Config, s: &Sistema) -> Option<Config> {
-    let base = AgenteCfg { id: format!("sis-{}", s.id), nombre: s.nombre.clone(), rol: s.rol.clone(), color: "#7C4DFF".into(), timeout_s: 900, ..AgenteCfg::default() };
+    let base = AgenteCfg { id: format!("sis-{}", s.id), nombre: s.nombre.clone(), rol: s.rol.clone(), color: "#7C4DFF".into(), timeout_s: if s.en_carpeta { RESPUESTA_MEDIOS_S } else { 900 }, ..AgenteCfg::default() };
     let mut director = puesto(principal, base, &s.modelo, true)?;
     if let Some(i) = &s.importado {
         crate::importados::vestir(&mut director, i, "director", &i.agente, &[]);
@@ -442,7 +446,7 @@ pub fn configuracion(principal: &Config, s: &Sistema) -> Option<Config> {
         .equipo
         .iter()
         .map(|sub| {
-            let base = AgenteCfg { id: sub.id.clone(), nombre: sub.nombre.clone(), rol: sub.rol.clone(), solo_lectura: !(sub.escribe && s.escribe), color: "#2CE6F5".into(), timeout_s: 600, ..AgenteCfg::default() };
+            let base = AgenteCfg { id: sub.id.clone(), nombre: sub.nombre.clone(), rol: sub.rol.clone(), solo_lectura: !(sub.escribe && s.escribe), color: "#2CE6F5".into(), timeout_s: if s.en_carpeta { RESPUESTA_MEDIOS_S } else { 600 }, ..AgenteCfg::default() };
             let mut a = puesto(principal, base, &sub.modelo, false)?;
             a.respaldo_id = sub.respaldo.clone();
             if let (Some(i), Some(def)) = (&s.importado, &sub.definicion) {
@@ -466,7 +470,8 @@ pub fn configuracion(principal: &Config, s: &Sistema) -> Option<Config> {
 pub fn contrato_texto(s: &Sistema) -> String {
     let p = s.presupuesto.unwrap_or(DEFECTO);
     let escribir = if s.escribe { "Puedes cambiar archivos solo dentro de la carpeta del encargo." } else { "SOLO LECTURA: no cambies ningún archivo." };
-    let usadas: Vec<String> = s.ordenes_sub.iter().map(|(sub, n)| format!("{sub} {n}/{MAX_ORDENES_SUB}")).collect();
+    let max = s.max_ordenes();
+    let usadas: Vec<String> = s.ordenes_sub.iter().map(|(sub, n)| format!("{sub} {n}/{max}")).collect();
     let usadas = if usadas.is_empty() { "ninguna todavía".to_string() } else { usadas.join(", ") };
     let tarea = if s.tarea.is_empty() { String::new() } else { format!("\nTarea actual: {}", s.tarea) };
     let mcp = if s.mcp.is_empty() || s.importado.is_some() {
@@ -474,8 +479,13 @@ pub fn contrato_texto(s: &Sistema) -> String {
     } else {
         format!("\nHerramientas MCP de cada subagente: {} (se llaman mcp__<nombre>__<herramienta>; lo que esas herramientas guarden por su cuenta está permitido).", s.mcp.join(", "))
     };
+    let largos = if s.en_carpeta {
+        "\nTrabajos largos: tómate el tiempo que pida la calidad. Cada respuesta puede durar hasta 2 horas; un render más largo va en segundo plano, con su avance en un archivo, para poder retomarlo. Informa siempre con una cifra que cambie (cuadro, % u hora): dos resultados idénticos detienen al subagente."
+    } else {
+        ""
+    };
     format!(
-        "<contrato_de_mision inmutable=\"si\">\nSistema: {}\nObjetivo: {}{tarea}\nFuera de alcance: {}\nCarpeta del encargo: {}\n{escribir}{mcp}\nCriterio de éxito: {}\nPresupuesto: {} rondas del director (usadas {}); aparte, hasta {MAX_ORDENES_SUB} órdenes por subagente (usadas: {usadas}); {} tokens y {} minutos en total.\n</contrato_de_mision>",
+        "<contrato_de_mision inmutable=\"si\">\nSistema: {}\nObjetivo: {}{tarea}\nFuera de alcance: {}\nCarpeta del encargo: {}\n{escribir}{mcp}\nCriterio de éxito: {}\nPresupuesto: {} rondas del director (usadas {}); aparte, hasta {max} órdenes por subagente (usadas: {usadas}); {} tokens y {} minutos en total.{largos}\n</contrato_de_mision>",
         s.nombre,
         s.contrato.objetivo,
         if s.contrato.fuera_de_alcance.is_empty() { "todo lo que no pida el objetivo" } else { &s.contrato.fuera_de_alcance },
@@ -489,6 +499,11 @@ pub fn contrato_texto(s: &Sistema) -> String {
 }
 
 impl Sistema {
+    /// Órdenes como mucho para un mismo subagente en esta tarea.
+    pub fn max_ordenes(&self) -> u32 {
+        if self.en_carpeta { MAX_ORDENES_MEDIOS } else { MAX_ORDENES_SUB }
+    }
+
     /// Por qué no puede abrir otra ronda (`None`: puede).
     pub fn agotado(&self) -> Option<String> {
         let p = self.presupuesto.unwrap_or(DEFECTO);
@@ -519,9 +534,10 @@ impl Sistema {
         if let Some(m) = self.sin_fondos() {
             return Err(m);
         }
+        let max = self.max_ordenes();
         let n = self.ordenes_sub.entry(sub.to_string()).or_default();
-        if *n >= MAX_ORDENES_SUB {
-            return Err(format!("«{sub}» ya recibió {MAX_ORDENES_SUB} órdenes (tope por subagente)"));
+        if *n >= max {
+            return Err(format!("«{sub}» ya recibió {max} órdenes (tope por subagente)"));
         }
         *n += 1;
         Ok(())

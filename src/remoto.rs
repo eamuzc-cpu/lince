@@ -37,6 +37,9 @@ pub struct Dispositivo {
     pub hash: String,
     pub creado: u64,
     pub visto: u64,
+    /// «Editar código desde este teléfono»: apagado de fábrica (y en un archivo antiguo, que no trae la clave). Solo se enciende en el PC.
+    #[serde(default)]
+    pub editar: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -63,7 +66,7 @@ pub struct Remoto {
     pub cli: Cli,
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
@@ -210,7 +213,7 @@ impl Remoto {
         let (token, id) = (aleatorio(32).ok()?, aleatorio(6).ok()?);
         let ahora = crate::memoria::unix_secs();
         let nombre = Some(limpio(nombre)).filter(|n| !n.is_empty()).unwrap_or_else(|| "Teléfono".into());
-        let d = Dispositivo { id, nombre, modelo: limpio(modelo), hash: huella(&token), creado: ahora, visto: ahora };
+        let d = Dispositivo { id, nombre, modelo: limpio(modelo), hash: huella(&token), creado: ahora, visto: ahora, editar: false };
         match self.cambiar(|x| x.dispositivos.push(d)) {
             Ok(()) => Some(token),
             Err(e) => {
@@ -242,6 +245,14 @@ impl Remoto {
         d.activo && d.dispositivos.iter().any(|x| x.id == id)
     }
 
+    pub fn puede_editar(&self, id: &str) -> bool {
+        self.datos.lock().unwrap_or_else(PoisonError::into_inner).dispositivos.iter().any(|d| d.id == id && d.editar)
+    }
+
+    pub fn permitir_edicion(&self, id: &str, permitir: bool) -> Result<bool, String> {
+        self.cambiar(|d| d.dispositivos.iter_mut().find(|x| x.id == id).map(|x| x.editar = permitir).is_some())
+    }
+
     pub fn revocar(&self, id: &str) -> Result<bool, String> {
         self.cambiar(|d| {
             let antes = d.dispositivos.len();
@@ -263,8 +274,24 @@ fn cabecera<'a>(h: &'a HeaderMap, n: &str) -> &'a str {
     h.get(n).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
+/// Puerto del túnel SSH desde el PC (`LINCE_PUERTO_TUNEL`, solo en el servidor): llega por loopback y vale como local.
+fn puerto_tunel() -> Option<u16> {
+    static P: std::sync::OnceLock<Option<u16>> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("LINCE_PUERTO_TUNEL").ok().and_then(|v| v.parse().ok()))
+}
+
+/// `127.0.0.1` o `localhost` con el puerto de Lince o con el del túnel.
+pub fn es_loopback_con(host: &str, puerto: u16, tunel: Option<u16>) -> bool {
+    [Some(puerto), tunel].into_iter().flatten().any(|p| host == format!("127.0.0.1:{p}") || host == format!("localhost:{p}"))
+}
+
 fn es_loopback(host: &str, puerto: u16) -> bool {
-    host == format!("127.0.0.1:{puerto}") || host == format!("localhost:{puerto}")
+    es_loopback_con(host, puerto, puerto_tunel())
+}
+
+/// El Origin de la propia UI (también la que llega por el túnel).
+pub fn origen_local(origen: &str, puerto: u16) -> bool {
+    origen.strip_prefix("http://").is_some_and(|h| es_loopback(h, puerto))
 }
 
 /// Remota si la trae un proxy (`tailscale serve` pone `X-Forwarded-*` siempre e identidad salvo en equipos con
@@ -292,6 +319,14 @@ const REMOTAS: &[(&str, &str)] = &[
     ("GET", "/api/movil/nota"),
     ("GET", "/movil/{archivo}"),
     ("GET", "/md.js"),
+    // v2.1: los módulos 3D del escritorio (solo código que dibuja) y el cielo: el teléfono monta la misma escena.
+    ("GET", "/sistema-solar.js"),
+    ("GET", "/hijos.js"),
+    ("GET", "/sonda.js"),
+    ("GET", "/lanzamiento.js"),
+    ("GET", "/asteroides.js"),
+    ("GET", "/motas3d.js"),
+    ("GET", "/assets/espacio/cielo.webp"),
     ("GET", "/vendor/{*ruta}"),
     ("GET", "/assets/favicon.svg"),
     ("GET", "/assets/favicon-32x32.png"),
@@ -336,7 +371,16 @@ const REMOTAS: &[(&str, &str)] = &[
     ("GET", "/api/movil/sistemas"),
     ("GET", "/api/movil/sistemas/{id}"),
     ("POST", "/api/movil/sistemas/{id}/{accion}"),
+    // v2.3: el código de la sesión. Guardar pide además el permiso del dispositivo (`ESCRIBEN`).
+    ("GET", "/api/movil/codigo/{id}"),
+    ("GET", "/api/movil/codigo/{id}/buscar"),
+    ("GET", "/api/movil/codigo/{id}/archivo"),
+    ("GET", "/api/movil/codigo/{id}/anterior"),
+    ("PUT", "/api/movil/codigo/{id}/archivo"),
 ];
+
+/// Las que cambian archivos: solo con «Editar código desde este teléfono» encendido para ese dispositivo.
+const ESCRIBEN: &[(&str, &str)] = &[("PUT", "/api/movil/codigo/{id}/archivo")];
 
 /// Lo que el teléfono puede pedirle a un sistema. «Revertir», «archivar», borrar y editar su definición se quedan en el PC.
 pub const ACCIONES_SISTEMA: [&str; 6] = ["pausar", "reanudar", "apagar", "aprobar", "rechazar", "tarea"];
@@ -383,7 +427,7 @@ pub async fn puerta(State(p): State<Puerta>, mut req: Request, next: Next) -> Re
     let mut renovar: Option<String> = None;
     if !es_remota(h, p.puerto) {
         // El JS de la app en la vista previa (otro origen) no puede mandar mensajes ni arrancar procesos.
-        if cambia && origen.is_some_and(|o| o != format!("http://127.0.0.1:{}", p.puerto) && o != format!("http://localhost:{}", p.puerto)) {
+        if cambia && origen.as_deref().is_some_and(|o| !origen_local(o, p.puerto)) {
             return prohibido("origen no permitido");
         }
     } else {
@@ -406,6 +450,9 @@ pub async fn puerta(State(p): State<Puerta>, mut req: Request, next: Next) -> Re
             };
             if !permitida_remota(req.method(), &patron) {
                 return prohibido("no disponible desde el móvil");
+            }
+            if ESCRIBEN.iter().any(|(m, r)| req.method().as_str() == *m && *r == patron) && !p.remoto.puede_editar(&id) {
+                return prohibido("Editar está apagado para este teléfono. Se enciende en el PC: Configuración → App móvil.");
             }
             // Caducidad deslizante: abrir la app renueva la cookie otros 90 días.
             if patron == "/movil" {

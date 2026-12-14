@@ -1,0 +1,77 @@
+# Aislado a propósito: red propia, sin puertos publicados, sin permisos especiales y sin ninguna carpeta ajena.
+name: lince
+services:
+  lince:
+    container_name: lince-servidor
+    image: lince-servidor:local
+    build: .
+    init: true # al parar, no queda ningún agente suelto
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,exec,nosuid,nodev,size=512m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 3g
+    memswap_limit: 3g
+    cpus: 1
+    cpu_shares: 256 # si la web y Lince piden CPU a la vez, la web recibe 4 veces más
+    pids_limit: 512
+    # Llaves de API (NVIDIA, DeepSeek): solo root lee el archivo. Cada agente recibe solo las que declara; servidores de
+    # desarrollo y pruebas, ninguna. Límite: un proceso del mismo usuario puede leer el entorno de Lince en /proc.
+    env_file: [{ path: ./claves.env, required: false }]
+    environment:
+      # shortcut: Lince busca sus carpetas con los nombres de Windows; cambiarlos en el código si hay una versión de escritorio para Linux.
+      LOCALAPPDATA: /data
+      USERPROFILE: /home/lince
+      HOME: /home/lince
+      PATH: /home/lince/.local/bin:/home/lince/.opencode/bin:/usr/local/bin:/usr/bin:/bin
+      LANG: C.UTF-8
+      TZ: ${TZ:-UTC}
+      TOPE_MB: "10240" # el trabajo no pasa de esto
+      RAM_MIN_MB: "1024" # con menos RAM libre en el servidor se detienen los agentes
+      DISCO_MIN_MB: "10240" # ídem con el disco
+      LINCE_TAILSCALE: /usr/local/bin/ts-lince # la CLI habla con el contenedor lince-tailscale
+      LINCE_PUERTO_TUNEL: "7880" # el PC entra por un túnel SSH a 127.0.0.1:7880: ese Host también es local
+    volumes:
+      - ./datos:/data
+      - ./home:/home/lince
+      - ./trabajo:/trabajo
+      - ./ts-sock:/run/ts
+      - ./tunel:/run/tunel # socket del túnel SSH (solo root del servidor llega)
+    healthcheck:
+      test: ["CMD", "salud.sh"]
+      interval: 2m
+      timeout: 60s
+      start_period: 30s
+      retries: 1
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "2" }
+
+  # Tailscale aparte y sin permisos: comparte SOLO la red del contenedor de Lince (no la del servidor),
+  # en modo usuario (sin /dev/net/tun ni NET_ADMIN). Lince publica con tailscale serve, nunca funnel.
+  tailscale:
+    container_name: lince-tailscale
+    image: tailscale/tailscale:stable
+    network_mode: "service:lince"
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=64m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.3
+    cpu_shares: 256
+    pids_limit: 128
+    # tailscaled directo: el arranque de la imagen se reinicia si el inicio de sesión tarda más de 60 s.
+    # La sesión se inicia una vez con: docker exec lince-servidor ts-lince up --hostname=lince-servidor
+    entrypoint: ["tailscaled", "--tun=userspace-networking", "--statedir=/var/lib/tailscale", "--socket=/run/ts/tailscaled.sock"]
+    environment:
+      HOME: /tmp
+    volumes:
+      - ./tailscale:/var/lib/tailscale
+      - ./ts-sock:/run/ts
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "2" }

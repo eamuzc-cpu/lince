@@ -2,15 +2,38 @@
 export const FABRICA = Object.freeze({
   vista: '3d', calidad: 3, autoBateria: true, velocidad: 1, etiquetas: 'siempre', tamano: 1, pulsos: true, rotar: true,
   telemetria: 2, ahorroDatos: false, idioma: 'es-CL', enviarVoz: false, vibrar: true, notificar: false,
-  avisoCerrada: false, avisarTermino: true, avisarFallo: true, avisarAprobacion: true,
+  avisoCerrada: false, avisarTermino: true, avisarFallo: true, avisarAprobacion: true, avisarPresupuesto: true,
+  silencio: false, silencioDesde: 22, silencioHasta: 8,
   movimiento: 'sistema',
 });
 
 /** Los avisos que manda el PC (`aviso_movil`) y su interruptor. */
-export const TIPOS_AVISO = ['termino', 'fallo', 'aprobacion'];
+export const TIPOS_AVISO = ['termino', 'fallo', 'aprobacion', 'presupuesto'];
 
-/** Los tres interruptores por tipo, con los nombres que espera el servicio nativo (`Lince.avisosActivar`). */
-export const interruptoresAvisos = a => ({termino: !!a.avisarTermino, fallo: !!a.avisarFallo, aprobacion: !!a.avisarAprobacion});
+/** Los interruptores por tipo, con los nombres que espera el servicio nativo (`Lince.avisosActivar`). */
+export const interruptoresAvisos = a => ({termino: !!a.avisarTermino, fallo: !!a.avisarFallo, aprobacion: !!a.avisarAprobacion, presupuesto: !!a.avisarPresupuesto});
+
+/** ¿La hora (0–23) cae en el horario de silencio? Puede cruzar la medianoche; si empieza y acaba a la misma hora, nunca. */
+export const enSilencio = (a, hora) => a.silencio && (a.silencioDesde <= a.silencioHasta ? hora >= a.silencioDesde && hora < a.silencioHasta : hora >= a.silencioDesde || hora < a.silencioHasta);
+
+/** `#aviso=entrega:ab12&sesion=s1` → qué abrir; null si no es un aviso válido. */
+export function leerAncla(hash) {
+  const p = new URLSearchParams(String(hash ?? '').replace(/^#/, '')), [, clase, id] = /^(entrega|sistema|agente|turno|presupuesto)(?::([\w.-]{1,80}))?$/.exec(p.get('aviso') ?? '') ?? [];
+  return clase && (id || clase === 'turno' || clase === 'presupuesto') ? {clase, id, sesion: p.get('sesion')} : null;
+}
+
+/** Atajos del lanzador (`#ir=orden|codigo|agentes`) → la pestaña que abren; null si no es uno conocido. */
+export function leerAtajo(hash) {
+  const ir = new URLSearchParams(String(hash ?? '').replace(/^#/, '')).get('ir');
+  const PESTANAS = {orden: 'chat', codigo: 'codigo', agentes: 'agentes'};
+  return Object.hasOwn(PESTANAS, ir ?? '') ? PESTANAS[ir] : null;
+}
+
+/** Barra de texto del monitor ASCII: `pct` 0–100 en `n` celdas. */
+export function barraAscii(pct, n = 12) {
+  const llenas = Math.round(Math.max(0, Math.min(100, Number(pct) || 0)) / 100 * n);
+  return '█'.repeat(llenas) + '░'.repeat(n - llenas);
+}
 
 /** ¿Este tipo de aviso está encendido? Un tipo desconocido no se avisa nunca. */
 export const debeAvisarTipo = (a, tipo) => TIPOS_AVISO.includes(tipo) && interruptoresAvisos(a)[tipo];
@@ -59,9 +82,11 @@ export function disposicion(agentes, director, plano) {
     };
   });
 }
+export const HORAS = Array.from({length: 24}, (_, i) => i);
 const VALIDOS = {
   vista: VISTAS.map(v => v[0]), calidad: [1, 2, 3, 4, 5], etiquetas: ['siempre', 'tocar', 'nunca'], telemetria: [2, 5, 10], idioma: ['es-CL', 'es-ES', 'es-MX', 'es-US', 'en-US'],
   movimiento: ['sistema', 'animado', 'reducido'],
+  silencioDesde: HORAS, silencioHasta: HORAS,
 };
 
 /** «sistema» sigue la preferencia del teléfono (`sistemaReduce`); los otros dos la ignoran. */

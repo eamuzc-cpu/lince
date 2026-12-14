@@ -42,11 +42,11 @@ fn limpio(t: &str, n: usize) -> String {
 /// Lo que ve la tarjeta de un sistema. Sin carpeta absoluta, definiciones ni rutas del PC.
 pub fn resumen(s: &Sistema, escribe_ahora: bool, en_cola: bool) -> Value {
     json!({
-        "id": s.id, "nombre": s.nombre, "rol": s.rol, "estado": estado(s), "motivo": limpio(&s.motivo, 200),
+        "id": s.id, "nombre": s.nombre, "rol": s.rol, "estado": estado(s), "fase": s.fase, "modelo": s.modelo, "motivo": limpio(&s.motivo, 200),
         "turnos": s.turnos, "tokens": s.tokens, "activo_ms": s.activo_ms,
         "presupuesto": s.presupuesto.as_ref().map(|p| json!({"turnos": p.turnos, "tokens": p.tokens, "minutos": p.minutos})),
         "escribe_ahora": escribe_ahora, "en_cola": en_cola, "permanente": s.permanente, "pos": s.pos, "importado": s.importado.is_some(),
-        "equipo": s.equipo.iter().map(|x| json!({"id": x.id, "nombre": x.nombre, "rol": x.rol, "detenido": s.detenidos.contains(&x.id)})).collect::<Vec<_>>(),
+        "equipo": s.equipo.iter().map(|x| json!({"id": x.id, "nombre": x.nombre, "rol": x.rol, "modelo": x.modelo, "detenido": s.detenidos.contains(&x.id)})).collect::<Vec<_>>(),
         "ultimo": s.bitacora.last().map(|b| limpio(b, 200)),
     })
 }

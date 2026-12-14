@@ -45,7 +45,7 @@ pub fn relativa(base: &Path, ruta: &str) -> Option<String> {
 }
 
 /// Archivos de la carpeta (relativos, con `/`): lo que git conoce o seguiría; sin git, un recorrido que salta lo pesado.
-async fn lista(carpeta: &Path) -> Vec<String> {
+pub async fn lista(carpeta: &Path) -> Vec<String> {
     if let Ok(s) = git_env(carpeta, &["ls-files", "-co", "--exclude-standard", "-z", "--", "."], &[], 30).await {
         let mut v: Vec<String> = s.split('\0').filter(|r| !r.is_empty() && !r.ends_with('/')).take(TOPE_ARCHIVOS).map(str::to_string).collect();
         v.sort_unstable();
@@ -162,7 +162,7 @@ pub async fn externo(Query(q): Query<UnaRuta>) -> Response {
 
 #[derive(Debug, Serialize, PartialEq)]
 pub struct Hallazgo {
-    ruta: String,
+    pub ruta: String,
     linea: usize,
     /// En unidades UTF-16 desde 1, como cuenta el editor.
     col: usize,
@@ -170,7 +170,7 @@ pub struct Hallazgo {
 }
 
 /// Busca `q` tal cual en cada archivo de texto. Devuelve si se cortó por el tope o el plazo.
-fn buscar_en(base: &Path, archivos: &[String], q: &str, mayus: bool, plazo: Duration) -> (Vec<Hallazgo>, bool) {
+pub fn buscar_en(base: &Path, archivos: &[String], q: &str, mayus: bool, plazo: Duration) -> (Vec<Hallazgo>, bool) {
     let aguja = if mayus { q.to_string() } else { q.to_lowercase() };
     let (mut v, inicio) = (vec![], Instant::now());
     for ruta in archivos {
@@ -231,7 +231,7 @@ pub struct VersionQ {
 }
 
 /// El archivo como estaba en `rev`; vacío si ahí no existía.
-async fn contenido_en(carpeta: &Path, rev: &str, rel: &str) -> Result<String, String> {
+pub async fn contenido_en(carpeta: &Path, rev: &str, rel: &str) -> Result<String, String> {
     let aca = format!("./{rel}");
     if git_env(carpeta, &["rev-parse", "-q", "--verify", rev], &[], 15).await.is_err() {
         // Un repo sin commits aún no tiene HEAD: todo es nuevo. Un checkpoint que falta sí es un error.
@@ -314,7 +314,7 @@ pub async fn culpa(State(est): Est, Ruta(id): Ruta<String>, Query(q): Query<UnaR
 /// Un WebSocket no pasa por CORS: sin esta comprobación, cualquier página abierta en el PC (incluida la app de la vista previa)
 /// tendría una consola. Solo vale el origen exacto de Lince, y tiene que venir.
 pub fn origen_propio(h: &HeaderMap, puerto: u16) -> bool {
-    h.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_some_and(|o| o == format!("http://127.0.0.1:{puerto}") || o == format!("http://localhost:{puerto}"))
+    h.get(header::ORIGIN).and_then(|o| o.to_str().ok()).is_some_and(|o| crate::remoto::origen_local(o, puerto))
 }
 
 #[derive(Deserialize)]

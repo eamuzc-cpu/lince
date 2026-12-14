@@ -426,7 +426,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       ...(s.worktree ? [h('p', {class: 'ag-motivo', text: 'Trabaja en una copia aparte: tu carpeta no cambia hasta que apruebes.'})] : []),
       h('p', {class: 'ag-equipo', text: `Director ${s.modelo}${s.equipo.length ? ' · ' + s.equipo.map(e => `${e.nombre} (${e.modelo}${e.escribe ? ', escribe' : ''})`).join(' · ') : ' · sin equipo todavía'}`}),
       barra, h('p', {class: 'ag-gasto', text: `${s.turnos}/${p.turnos} rondas · ${miles(s.tokens)}/${miles(p.tokens)} tokens · ${min}/${p.minutos} min`}),
-      ...(Object.keys(s.ordenes_sub).length ? [h('p', {class: 'ag-gasto', text: `órdenes: ${Object.entries(s.ordenes_sub).map(([id, n]) => `${id} ${n}/${datos.max_ordenes}`).join(' · ')}`})] : []),
+      ...(Object.keys(s.ordenes_sub).length ? [h('p', {class: 'ag-gasto', text: `órdenes: ${Object.entries(s.ordenes_sub).map(([id, n]) => `${id} ${n}/${s.en_carpeta ? datos.max_ordenes_medios : datos.max_ordenes}`).join(' · ')}`})] : []),
       det, informes(s), ...(s.importado ? importado(s) : []), ...(s.resumen?.length || s.versiones?.length ? versiones(s) : []), ...(s.bitacora.length ? [bitacora(s)] : []),
       ...(['pausado', 'interrumpido', 'apagado', 'error'].includes(s.fase) && !topado(s) ? [nota(s)] : []),
       ...(CHEQUEO.includes(s.fase) ? [chequeo(s)] : []),
@@ -593,9 +593,10 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         equipo.append(fila);
       };
       // MCP registrados en Lince: los marcados los reciben todos sus subagentes.
-      const conMcp = !base?.importado && (datos.mcp ?? []).length;
-      const mcps = conMcp ? datos.mcp.map(x => { const c = h('input', {type: 'checkbox', value: x}); c.checked = !!base?.mcp?.includes(x); return c; }) : [];
-      const mcpElegidos = () => mcps.filter(c => c.checked).map(c => c.value);
+      // En uno importado, solo quien produce; los de un plugin no se tocan.
+      const conMcp = (!base?.importado || (editar && !base.importado.mcp_config)) && (datos.mcp ?? []).length, mcpDe = base?.importado?.mcp ?? base?.mcp ?? [];
+      const mcps = conMcp ? datos.mcp.map(x => { const c = h('input', {type: 'checkbox', value: x}); c.checked = mcpDe.includes(x); return c; }) : [];
+      const mcpElegidos = () => [...mcpDe.filter(x => !(datos.mcp ?? []).includes(x)), ...mcps.filter(c => c.checked).map(c => c.value)]; // los suyos sin registrar se conservan
       // Relanzarlo solo: horas entre lanzamientos (0 = nunca). Solo cuando terminó; nunca si espera por ti.
       const cada = h('select', {}, ...[[0, 'Nunca'], [24, 'Cada día'], [72, 'Cada 3 días'], [168, 'Cada semana'], [336, 'Cada 2 semanas'], [720, 'Cada mes (30 días)']]
         .map(([v, t]) => h('option', {value: String(v), text: t})));
@@ -624,7 +625,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
         }
         if (permanente.checked !== !!base.permanente) e.permanente = permanente.checked;
         if (Number(cada.value) !== (base.cada_horas ?? 0)) e.cada_horas = Number(cada.value);
-        if (conMcp && mcpElegidos().join() !== (base.mcp ?? []).join()) e.usar_mcp = mcpElegidos();
+        if (conMcp && mcpElegidos().sort().join() !== [...mcpDe].sort().join()) e.usar_mcp = mcpElegidos();
         return e;
       };
       const crear = async () => {
