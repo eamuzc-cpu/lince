@@ -296,7 +296,7 @@ pub fn csp_movil(html: &str) -> String {
         .map(|(cuerpo, _)| format!(" 'sha256-{}'", base64(&sha2::Sha256::digest(cuerpo.as_bytes()))))
         .unwrap_or_default();
     format!(
-        "default-src 'none'; script-src 'self'{hash}; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; \
+        "default-src 'none'; script-src 'self'{hash}; style-src 'self'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; \
          manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     )
 }

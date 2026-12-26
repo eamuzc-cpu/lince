@@ -531,9 +531,10 @@ pub async fn modelo_borrar(State(est): State<Compartido>, Path(id): Path<String>
 /// Prueba un modelo del catálogo con «Responde solo OK» (en modo solo lectura).
 pub async fn modelo_probar(State(est): State<Compartido>, Path(id): Path<String>) -> Response {
     let cfg = est.config_fresca();
-    let Some(m) = cfg.modelo(&id) else {
+    let Some(m) = cfg.modelo_para(&id) else {
         return err(StatusCode::NOT_FOUND, "modelo desconocido");
     };
+    let m = &m;
     let mut a = crate::config::AgenteCfg {
         id: format!("prueba-{}", m.id),
         nombre: m.nombre.clone(),
@@ -633,18 +634,17 @@ async fn aplicar_modelo_a_puesto(est: &Compartido, puesto_id: &str, m: AsignarMo
         return err(StatusCode::NOT_FOUND, "puesto desconocido");
     }
     if let Some(ref mid) = m.modelo_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && cfg.modelo(mid).is_none()
+        && cfg.modelo_para(mid).is_none()
     {
-        return err(StatusCode::BAD_REQUEST, format!("modelo desconocido: «{mid}»"));
+        return err(StatusCode::BAD_REQUEST, format!("modelo desconocido (o nivel que no tiene): «{mid}»"));
     }
-    if let Some(ref rid) = m.respaldo_id.as_deref().map(str::trim).filter(|s| !s.is_empty())
-        && cfg.modelo(rid).is_none()
-    {
-        return err(StatusCode::BAD_REQUEST, format!("modelo de respaldo desconocido: «{rid}»"));
+    let respaldos = crate::config::lista_ids(m.respaldo_id.as_deref());
+    if let Some(rid) = respaldos.iter().find(|r| cfg.modelo_para(r).is_none()) {
+        return err(StatusCode::BAD_REQUEST, format!("modelo de respaldo desconocido (o nivel que no tiene): «{rid}»"));
     }
     if puesto_id == "director" {
-        let ids = [m.modelo_id.as_deref(), m.respaldo_id.as_deref()];
-        for mid in ids.into_iter().flatten().map(str::trim).filter(|s| !s.is_empty()) {
+        let ids = m.modelo_id.as_deref().into_iter().chain(respaldos.iter().copied());
+        for mid in ids.map(str::trim).filter(|s| !s.is_empty()) {
             if let Err(r) = comprobar_director(&cfg, mid, remoto) {
                 return r;
             }

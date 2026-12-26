@@ -5,7 +5,7 @@ use crate::{
     sesiones::Sesion,
 };
 use serde_json::{Value, json};
-use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
+use std::{collections::{HashMap, VecDeque}, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -355,19 +355,6 @@ pub fn sin_llaves(cmd: &mut tokio::process::Command) {
     }
 }
 
-/// `opencode run` habla por defecto con un servidor de fondo que se queda con el entorno de quien lo arrancó primero: una llave
-/// cambiada después no le llega (401). Con `--standalone` usa un servidor propio que hereda el entorno de ESTA ejecución,
-/// así la llave de Configuración (o la variable de Windows) vale al instante. Solo si el agente declara llaves en `env_permitidas`.
-pub fn privado_si_hay_llave(args: &mut Vec<String>, cfg: &AgenteCfg) {
-    let es_opencode = args.iter().any(|a| std::path::Path::new(a).file_stem().is_some_and(|n| n.eq_ignore_ascii_case("opencode")));
-    if cfg.env_permitidas.is_empty() || !es_opencode || args.iter().any(|a| a == "--standalone" || a == "--server") {
-        return;
-    }
-    if let Some(i) = args.iter().position(|a| a == "run") {
-        args.insert(i + 1, "--standalone".into());
-    }
-}
-
 /// Una cuenta secundaria tiene su propia carpeta de Claude: sin esto `--agent` no encuentra los de `~/.claude/agents`.
 /// Se copia en cada llamada para que valga la definición de ahora.
 fn llevar_agente(args: &[String], casa: &std::path::Path, cuenta: &std::path::Path) {
@@ -384,8 +371,7 @@ fn llevar_agente(args: &[String], casa: &std::path::Path, cuenta: &std::path::Pa
 }
 
 async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin: Option<String>, cuenta: Option<&Cuenta>) -> Salida {
-    let mut args = args;
-    privado_si_hay_llave(&mut args, cfg);
+    // opencode ≥ 1.19 ya levanta su propio servidor en cada `run` (hereda este entorno): no hace falta `--standalone`, que además ya no existe.
     let Some((programa, resto)) = args.split_first() else { return Salida::fallo("comando vacío") };
     // `lince` es este mismo ejecutable (p. ej. `lince --como lince-hermes …` para correr con otro usuario de Windows).
     let ruta = match (programa.as_str(), std::env::current_exe()) {
@@ -475,6 +461,7 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
     // Solo el director habla con el usuario: su texto se ve mientras llega.
     let mut chat_vivo = (cfg.id == "director").then(EnVivo::default);
     let (mut uso, mut cupo, mut error_api): (Option<UsoEvento>, Option<Cupo>, Option<String>) = (None, None, None);
+    let mut leidos = HashMap::new();
     let lectura = async {
         por_lineas(stdout, |linea| match cfg.formato {
             Formato::Texto => {
@@ -527,6 +514,11 @@ async fn correr_interno(ses: &Sesion, cfg: &AgenteCfg, args: Vec<String>, stdin:
             }
             Formato::ClaudeStream => {
                 for (nombre, ruta) in crate::tocados::herramientas(&linea) {
+                    if !cfg.solo_lectura
+                        && let Ok(n) = crate::sesiones::ORDEN.try_with(|n| *n)
+                    {
+                        crate::tocados::copiar_antes(ses, n, &mut leidos, &nombre, &ruta);
+                    }
                     crate::tocados::herramienta(ses, &cfg.id, cfg.solo_lectura, &nombre, &ruta);
                 }
                 for item in parsear_linea(&linea) {

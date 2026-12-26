@@ -187,7 +187,7 @@ export function crearHijos(ctx) {
     const tenue = TENUE.has(s.fase) || s.fase === 'archivado';
     n.sol.nodos.forEach(nd => { nd.apagado = tenue; });
     const color = s.fase === 'archivado' ? 0x4A5256 : s.fase === 'error' ? 0xD9534F : COLOR_HIJO;
-    n.sol.nucleo.mesh.material.color.setHex(color);
+    n.sol.nucleo.mesh.material.color?.setHex(color);
     n.sol.nucleo.halo.material.color.setHex(color);
     n.sol.nucleo.brillo.visible = s.fase !== 'archivado';
     n.sol.nucleo.jaulas.forEach((j, i) => { j.material.color.setHex(color); j.material.opacity = (i ? .15 : .35) * (tenue ? .35 : 1); });

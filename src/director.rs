@@ -411,7 +411,7 @@ async fn llamar(est: &Arc<Estado>, ses: &Sesion, mensaje: &str) -> Salida {
         mensaje.push_str(&format!("\n\n(Agentes no disponibles ahora, no les delegues: {})", lista.join("; ")));
     }
     let mut candidatos = vec![dir_principal.clone()];
-    candidatos.extend(cfg_total.respaldo_del_director(&dir_principal).map(|mut a| {
+    candidatos.extend(cfg_total.respaldos_del_director(&dir_principal).into_iter().map(|mut a| {
         if ses.sistema.get().is_some() {
             crate::sistemas::acotar(&est.config_fresca(), &mut a);
         }
@@ -1035,22 +1035,24 @@ async fn ejecutar_orden(est: Arc<Estado>, ses: Arc<Sesion>, para: String, texto:
     {
         return fallo(&m);
     }
-    let respaldo = cfg
-        .respaldo_id
-        .as_deref()
+    // La cadena de respaldos (`respaldo_id = "a, b"`), en orden.
+    let respaldos: Vec<AgenteCfg> = cfg
+        .respaldos()
+        .into_iter()
         .filter(|r| cfg.modelo_id.as_deref() != Some(*r))
-        .and_then(|r| cfg_total.resolver_con_modelo(&cfg, r, false))
+        .filter_map(|r| cfg_total.resolver_con_modelo(&cfg, r, false))
         .map(|mut a| {
             if ses.sistema.get().is_some() {
                 crate::sistemas::acotar(&est.config_fresca(), &mut a);
             }
             a
-        });
+        })
+        .collect();
     // Claude pasa por la rotación (que ya sabe decirlo); a los demás sin cuota/llave se prueba su respaldo antes de fallar.
     if cfg.proveedor() != Some(Proveedor::Claude)
         && let Some(motivo) = saldos::agentes_sin_cuota(&est, [&cfg]).remove(&cfg.id)
     {
-        if let Some(alt) = respaldo.as_ref().filter(|a| saldos::agentes_sin_cuota(&est, [*a]).is_empty()) {
+        if let Some(alt) = respaldos.iter().find(|a| saldos::agentes_sin_cuota(&est, [*a]).is_empty()) {
             ses.log(&cfg.id, &format!("↻ {} no disponible ({motivo}): usando respaldo {}", cfg.modelo, alt.modelo));
             cfg = alt.clone();
         } else {
@@ -1075,30 +1077,46 @@ async fn ejecutar_orden(est: Arc<Estado>, ses: Arc<Sesion>, para: String, texto:
         None
     };
     // Los que editan archivos van en serie (por sesión); mientras esperan turno se ven "esperando".
+    // Sistemas de medios (video, imágenes): sus subagentes escriben piezas distintas en la carpeta del encargo,
+    // así que comparten el turno y trabajan a la vez. El resto sigue en serie.
+    let medios = ses.sistema.get().is_some_and(|v| v.datos.lock().unwrap_or_else(|e| e.into_inner()).en_carpeta);
     let _turno = if cfg.solo_lectura {
         None
+    } else if medios {
+        Some(Turno::Compartido(ses.escritura.read().await))
     } else {
         match ses.escritura.try_write() {
-            Ok(g) => Some(g),
+            Ok(g) => Some(Turno::Solo(g)),
             Err(_) => {
                 ses.estado(&cfg.id, "esperando");
-                Some(ses.escritura.write().await)
+                Some(Turno::Solo(ses.escritura.write().await))
             }
         }
     };
     // Un sistema que escribe no coincide en su repo con nadie que escriba ni con quien se verifica: su vigilancia revierte
     // todo lo que cambie fuera de su carpeta, y la de un lector revertiría lo que él escribe.
     // SIEMPRE primero el candado de la sesión y después el del repo: al revés, un escritor y un lector se esperarían entre sí.
-    let _quieto = if crate::vigilancia::verificable(&cfg) { Some(ses.escritura.read().await) } else { None };
+    // En un sistema de medios los que escriben comparten el turno: el lector vigilado lo toma solo, o su vigilancia revertiría lo de ellos.
+    let _quieto = if !crate::vigilancia::verificable(&cfg) {
+        None
+    } else if medios {
+        Some(Turno::Solo(ses.escritura.write().await))
+    } else {
+        Some(Turno::Compartido(ses.escritura.read().await))
+    };
     let candado = est.sistemas.candado(&ses.carpeta).await;
     let es_sistema = ses.sistema.get().is_some();
     let verificado = crate::vigilancia::verificable(&cfg);
-    let _exclusivo = if es_sistema && !cfg.solo_lectura { Some(candado.clone().write_owned().await) } else { None };
+    let _exclusivo = if es_sistema && !cfg.solo_lectura {
+        Some(if medios { Candado::Compartido(candado.clone().read_owned().await) } else { Candado::Solo(candado.clone().write_owned().await) })
+    } else {
+        None
+    };
     let _compartido = if verificado || (!es_sistema && !cfg.solo_lectura) {
         if candado.try_read().is_err() {
             avisar(&ses, "Esperando a que un sistema termine de escribir en este repo.");
         }
-        Some(candado.clone().read_owned().await)
+        Some(if medios && verificado { Candado::Solo(candado.clone().write_owned().await) } else { Candado::Compartido(candado.clone().read_owned().await) })
     } else {
         None
     };
@@ -1141,11 +1159,14 @@ async fn ejecutar_orden(est: Arc<Estado>, ses: Arc<Sesion>, para: String, texto:
         None => correr_rotando(&est, &ses, &cfg, args, stdin, Some(n)).await,
     };
     contabilizar(&est, &ses, &cfg, &mut r, largo).await;
-    // Si falló (y no fue por permisos denegados) y el puesto tiene un modelo de respaldo distinto, reintenta con él.
-    if !r.ok
-        && !r.ayuda
-        && let Some(alt) = respaldo.filter(|a| a.modelo_id != cfg.modelo_id && saldos::agentes_sin_cuota(&est, [a]).is_empty())
-    {
+    // Si falló (y no fue por permisos denegados), prueba la cadena de respaldos en orden hasta que uno funcione.
+    for alt in respaldos {
+        if r.ok || r.ayuda {
+            break;
+        }
+        if alt.modelo_id == cfg.modelo_id || !saldos::agentes_sin_cuota(&est, [&alt]).is_empty() {
+            continue;
+        }
         ses.log(&cfg.id, &format!("↻ {} falló ({}): probando respaldo {}", cfg.modelo, recortar(&r.motivo, 160), alt.modelo));
         cfg = alt;
         let prompt2 = prompt_agente(&prompts_cfg, &cfg, &texto);
@@ -1777,4 +1798,18 @@ mod tests {
         assert_eq!(parsear("<orden>x</orden>").ordenes, vec![(String::new(), "x".into())]);
         assert!(parsear("<ordenes>x</ordenes>").ordenes.is_empty());
     }
+}
+
+/// Turno de escritura de la sesión: en serie, o compartido entre los subagentes de un sistema de medios.
+#[allow(dead_code)] // solo se guarda para soltarlo al final de la orden
+enum Turno<'a> {
+    Solo(tokio::sync::RwLockWriteGuard<'a, ()>),
+    Compartido(tokio::sync::RwLockReadGuard<'a, ()>),
+}
+
+/// Candado del repo para quien escribe dentro de un sistema (exclusivo, o compartido en uno de medios).
+#[allow(dead_code)]
+enum Candado {
+    Solo(tokio::sync::OwnedRwLockWriteGuard<()>),
+    Compartido(tokio::sync::OwnedRwLockReadGuard<()>),
 }

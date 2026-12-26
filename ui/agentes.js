@@ -112,6 +112,58 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     return sel;
   }
   let datos = {sistemas: [], modelos: [], max_activos: 3, max_ordenes: 8}, reloj = 0, pedido = 0, oyente = null;
+  // Lince del servidor (túnel SSH): sus sesiones salen aquí y se abren en esta misma ventana. En esa página (puerto 7880), «Tu PC».
+  const EN_SERVIDOR = location.port === '7880';
+  let remoto = null, relojRemoto = 0;
+  async function cargarRemoto() {
+    clearTimeout(relojRemoto);
+    if (EN_SERVIDOR) return;
+    try { remoto = await pedir('GET', '/api/servidor-remoto/sesiones'); } catch { remoto = null; }
+    pintar();
+    if (remoto?.configurado) relojRemoto = setTimeout(() => { if (visible()) cargarRemoto(); }, remoto.disponible ? 15000 : 3000);
+  }
+  async function irServidor(sesion = null) {
+    avisar('Abriendo el Lince del servidor…');
+    try {
+      const {url} = await pedir('POST', '/api/servidor-remoto/abrir');
+      location.href = sesion ? `${url}?sesion=${encodeURIComponent(sesion)}` : url;
+    } catch (e) { avisar(e.message); }
+  }
+  /** ⇄: copia el proyecto al otro equipo (sin node_modules, target ni dist) y abre allá su sesión. Pisa archivos iguales, no borra. */
+  let migrando = false;
+  async function migrar(haciaPc, id, nombre) {
+    if (migrando) return;
+    const donde = haciaPc ? 'tu PC' : 'el servidor';
+    if (!await confirmar(haciaPc ? 'Traer al PC' : 'Llevar al servidor', `Se copia el proyecto de «${nombre}» a ${donde} y se abre allá una sesión. Los archivos con el mismo nombre se reemplazan; no se borra nada. La conversación no viaja, solo los archivos.`, haciaPc ? 'Traer' : 'Llevar')) return;
+    migrando = true; avisar(`Copiando «${nombre}» a ${donde}…`);
+    try {
+      if (haciaPc) {
+        const {carpeta} = await pedir('POST', '/api/servidor-remoto/traer', {sesion: id});
+        const s = await pedir('POST', '/api/sesiones', {carpeta});
+        location.href = `/?sesion=${encodeURIComponent(s.id)}`;
+      } else {
+        const {url} = await pedir('POST', '/api/servidor-remoto/llevar', {sesion: id});
+        location.href = url;
+      }
+    } catch (e) { avisar(e.datos?.error ?? e.message); } finally { migrando = false; }
+  }
+  const botonMigrar = (haciaPc, id, nombre) => h('button', {class: 'ag-migrar', type: 'button', text: '⇄', title: haciaPc ? 'Traer este proyecto al PC' : 'Llevar este proyecto al servidor',
+    'aria-label': `${haciaPc ? 'Traer al PC' : 'Llevar al servidor'}: ${nombre}`, onclick: () => migrar(haciaPc, id, nombre)});
+  /** La lista del otro equipo: en el PC, las sesiones y sistemas del servidor; en el servidor, la vuelta al PC. */
+  function bloqueRemoto() {
+    const fila = (nombre, fase, onclick, title, extra = null) => h('li', {class: 'ag-sis ag-remota', 'data-fase': fase === 'trabajando' ? 'corriendo' : 'listo'},
+      h('div', {class: 'ag-cab'}, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
+        h('button', {class: 'ag-nom', type: 'button', text: nombre, title, onclick}), h('span', {class: 'ag-fase', text: fase}), extra));
+    const titulo = (t, marca) => h('h3', {class: 'ag-titulo'}, t, ' ', h('span', {class: 'ag-equipo', text: marca}));
+    if (EN_SERVIDOR) return [titulo('Tu PC', 'PC'), h('ul', {class: 'ag-lista'}, fila('Sesiones del PC', 'volver', () => { location.href = 'http://127.0.0.1:7878/'; }, 'Vuelve al Lince de tu PC en esta ventana'))];
+    if (!remoto?.configurado) return [];
+    const cab = titulo('En el servidor', 'Servidor');
+    if (!remoto.disponible) return [cab, h('p', {class: 'ag-vacio', text: remoto.error ?? (remoto.conectando ? 'Conectando con el servidor…' : 'El servidor no responde.')})];
+    const sis = (remoto.sistemas ?? []).filter(s => s.fase !== 'archivado');
+    return [cab, h('ul', {class: 'ag-lista'},
+      ...(remoto.sesiones ?? []).map(s => fila(s.nombre, s.ocupado ? 'trabajando' : 'en reposo', () => irServidor(s.id), 'Abrir esta sesión del servidor en esta ventana', botonMigrar(true, s.id, s.nombre))),
+      ...sis.map(s => fila(s.nombre, FASES[s.fase] ?? s.fase, () => irServidor(), 'Sistema del servidor: se abre el Lince del servidor')))];
+  }
   const abiertos = new Set(), notas = new Map(), bitacoras = new Map();
   // Tarjetas abiertas o minimizadas (v29), recordadas entre sesiones. La clave «*» cambia el valor por defecto (las pruebas la usan).
   let desplegadas;
@@ -124,6 +176,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
       const d = await pedir('GET', '/api/sistemas');
       if (n !== pedido) return; // llegó otra carga más nueva
       datos = d; sembrar(); pintar(); oyente?.(datos.sistemas);
+      if (n === 1 || !relojRemoto) cargarRemoto();
     } catch (e) { if (n === pedido) caja.replaceChildren(h('p', {class: 'ag-vacio', text: `No se pudieron leer los sistemas: ${e.message}`})); }
   }
   /** Algo cambió en el servidor: se relee (agrupando ráfagas). */
@@ -477,7 +530,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     const directores = h('ul', {class: 'ag-lista'}, ...chats().map(c => h('li', {class: 'ag-sis' + (c.activa ? ' ag-activa' : ''), 'data-fase': c.ocupada ? 'corriendo' : 'listo'},
       h('div', {class: 'ag-cab'}, h('span', {class: 'ag-pt', 'aria-hidden': 'true'}),
         h('button', {class: 'ag-nom', type: 'button', text: c.nombre, title: c.activa ? 'Pestaña visible: centrar su sistema' : 'Ir a esta pestaña', onclick: () => c.activa ? elegir('principal') : irAChat(c.id)}),
-        h('span', {class: 'ag-fase', text: c.ocupada ? 'trabajando' : c.activa ? 'visible' : 'en reposo'})))));
+        h('span', {class: 'ag-fase', text: c.ocupada ? 'trabajando' : c.activa ? 'visible' : 'en reposo'}), remoto?.disponible && !EN_SERVIDOR ? botonMigrar(false, c.id, c.nombre) : null))));
     // Abajo, los sistemas agénticos: primero los grupos (con su color) y luego los sueltos.
     const tarjetas = lista => h('ul', {class: 'ag-lista'}, ...[...lista].reverse().map(tarjeta));
     const bloques = grupos.lista.map(g => {
@@ -495,7 +548,7 @@ export function crearAgentes({caja, h, abrirModal, confirmar, avisar, sesionActi
     marca.addEventListener('change', () => { verArchivados = marca.checked; try { localStorage.setItem('lince.ver-archivados', verArchivados ? '1' : '0'); } catch { /* idem */ } alVerArchivados?.(); });
     // Repintar no puede quitarte el cursor mientras escribes una nota.
     const escribiendo = document.activeElement?.dataset?.nota, cursor = document.activeElement?.selectionStart;
-    caja.replaceChildren(h('h3', {class: 'ag-titulo', text: 'Directores (uno por chat)'}), directores,
+    caja.replaceChildren(h('h3', {class: 'ag-titulo', text: EN_SERVIDOR ? 'Directores del servidor' : 'Directores (uno por chat)'}), directores, ...bloqueRemoto(),
       h('h3', {class: 'ag-titulo', text: 'Sistemas agénticos'}), cab, ...bloques,
       ...(sueltos.length ? [h('div', {class: 'ag-sueltos', 'data-grupo': ''}, tarjetas(sueltos))]
         : vivos.length ? (grupos.lista.length ? [h('p', {class: 'ag-vacio ag-sueltos', 'data-grupo': '', text: 'Suelta aquí para sacar un sistema de su grupo.'})] : [])

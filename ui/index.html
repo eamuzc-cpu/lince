@@ -115,6 +115,7 @@ body.reducir #carga{transition:none}
   <button type="button" class="tb-btn" id="btn-hub" aria-pressed="false" aria-label="Vista Hub: el equipo como terminal en lugar del 3D" title="Hub: el equipo como terminal en lugar del 3D (ahorra GPU). Púlsalo otra vez para volver a las órbitas">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7 10l3 2-3 2M12 15h5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
   </button>
+  <span id="marca-servidor" class="marca-servidor" hidden>Servidor</span>
   <button type="button" class="tb-btn" id="btn-servidor" aria-label="Abrir el Lince del servidor" title="Servidor: abre en otra ventana el Lince del servidor, con sus sesiones (las mismas que ves en el teléfono). Sigue trabajando con el PC apagado">
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="14" width="16" height="6" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 7h.01M7.5 17h.01" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
   </button>
@@ -208,6 +209,7 @@ body.reducir #carga{transition:none}
   </div>
   <div class="modulo chat" id="m-chat">
     <div class="chat-cab" id="chat-cab" hidden><span id="chat-titulo" tabindex="0" title="Doble clic para cambiar el título"></span><button type="button" class="ll-bot" id="chat-nota" title="Escribir esta conversación como nota en la bóveda">Guardar en la bóveda</button><button type="button" class="ll-bot" id="chat-3d" title="Encender en Archivos lo que tocó esta conversación">Archivos en 3D</button></div>
+    <section class="actividad" id="actividad" aria-label="Actividad de los sistemas" hidden></section>
     <div class="msgs" id="msgs" role="log" aria-live="polite" aria-label="Chat con el director"></div>
     <div class="soltar" id="soltar" role="status" hidden><span>Suelta para pegar la ruta</span><small>Con Shift: adjunta el contenido de un .md o .txt</small></div>
     <form class="entrada" id="form">

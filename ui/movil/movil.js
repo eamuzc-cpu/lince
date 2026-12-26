@@ -211,7 +211,7 @@ function procesar(e) {
       if (vivo && e.de === 'director') { vibrar(); if (!e.ordenes?.length) notificar('Lince terminó', recortar(e.texto, 120)); }
       break;
     case 'orden': {
-      const o = {k: 'orden', id: e.orden_id, para: e.para, texto: e.texto, t0: e.ts, t1: null, ok: null, tools: [], lineas: [], final: '', cambios: null, uso: null, v: 0};
+      const o = {k: 'orden', id: e.orden_id, para: e.para, texto: e.texto, t0: e.ts, t1: null, ok: null, tools: [], lineas: [], final: '', cambios: null, toques: new Map(), uso: null, v: 0};
       d.ordenes.set(e.orden_id, o); d.chat.push(o); anota(nombre(e.para), 'orden: ' + recortar(e.texto, 140));
       if (vivo) escena.pulso(e.para, false);
       break;
@@ -220,7 +220,7 @@ function procesar(e) {
       const o = d.ordenes.get(e.orden_id);
       if (o) { Object.assign(o, {t1: e.ts, ok: e.ok, final: e.texto ?? e.resumen ?? '', cambios: e.cambios ?? null, uso: e.uso ?? null, revertido: e.revertido ?? null}); o.v++; }
       anota(nombre(e.de), `${e.ok ? '✓' : '✕'} ${recortar(e.resumen, 140)}`);
-      if (vivo) { escena.pulso(e.de, true, e.ok === false); if (vista === 'actividad') cargarActividad(); }
+      if (vivo) { escena.pulso(e.de, true, e.ok === false); if (vista === 'agentes') cargarActividad(); }
       break;
     }
     case 'herramienta': case 'log': {
@@ -228,6 +228,14 @@ function procesar(e) {
       const l = d.tools.get(e.agente) ?? []; l.push(recortar(linea, 160)); if (l.length > 12) l.shift(); d.tools.set(e.agente, l);
       if (vivo) escena.escribe(e.agente, e.t === 'herramienta' && /^(Edit|Write|MultiEdit|editar|escribir)/i.test(e.nombre) ? recortar(String(e.detalle ?? '').split(/[\\/]/).pop(), 26) : '');
       if (o) { o.tools.push(recortar(linea, 160)); if (o.tools.length > 40) o.tools.shift(); o.v++; }
+      break;
+    }
+    // Cada archivo que un agente crea o modifica, en el momento (también en carpetas sin Git).
+    case 'tocado': {
+      if ((e.accion ?? e.toque?.tipo) === 'consultado') return;
+      const o = d.ordenes.get(e.orden_id) ?? [...d.ordenes.values()].findLast(x => x.para === e.toque?.agente && !x.t1);
+      if (!o || o.toques.has(e.ruta)) return;
+      o.toques.set(e.ruta, {ruta: e.ruta, estado: e.accion === 'creado' ? 'A' : 'M'}); o.v++;
       break;
     }
     case 'tests': { const t = {k: 'tests', run: e.run, comando: e.comando, avance: '', fin: null, v: 0}; d.tests.set(e.run, t); d.chat.push(t); break; }
@@ -249,7 +257,7 @@ function procesar(e) {
     case 'presupuesto_decidido': { const p = d.chat.findLast(x => x.k === 'pausa'); if (p) { p.resuelta = e.seguir; p.v++; } break; }
     case 'interrumpida': d.chat.push({k: 'int', pedido: e.pedido, v: 0}); break;
     case 'interrupcion_resuelta': d.chat = d.chat.filter(x => x.k !== 'int'); break;
-    case 'restaurado': if (vivo) { toast(`Restaurado: ${e.restaurados} recuperados, ${e.borrados} borrados.`); if (vista === 'actividad') cargarActividad(); } break;
+    case 'restaurado': if (vivo) { toast(`Restaurado: ${e.restaurados} recuperados, ${e.borrados} borrados.`); if (vista === 'agentes') cargarActividad(); } break;
     case 'rotacion': anota(nombre(e.agente), `cuenta ${e.de} → ${e.a}`); break;
     default: return;
   }
@@ -266,7 +274,7 @@ function pintar() {
     if (!activa) return;
     pintarPildora(); pintarHoja();
     if (vista === 'chat') pintarChat();
-    if (vista === 'actividad') pintarBitacora();
+    if (vista === 'agentes') pintarBitacora();
   }, 60);
 }
 
@@ -306,14 +314,23 @@ function nodoChat(x) {
   return el;
 }
 
+/** Acceso directo a un archivo que tocó la orden ({id, ck}): se abre con sus cambios resaltados (uno borrado: su diff). */
+const archivoTocado = (a, orden, antes = () => {}) => h('button', {class: 'tocado', type: 'button', 'data-e': a.estado, title: a.ruta,
+  'aria-label': `Ver lo que cambió en ${a.ruta}`, onclick: () => a.estado === 'D'
+    ? verDiff(a.ruta, url(`/checkpoints/${orden.ck}/diff?ruta=${encodeURIComponent(a.ruta)}`))
+    : (antes(), codigo.cambiosDe(a.ruta, orden))},
+  h('span', {text: a.ruta.split('/').pop()}), ...(a.mas === undefined ? [] : [h('small', {class: 'mas', text: `+${a.mas}`}), h('small', {class: 'menos', text: `−${a.menos}`})]));
+
 function tarjetaOrden(o) {
-  const fin = o.t1 !== null, c = o.cambios;
+  const fin = o.t1 !== null, c = o.cambios, tocados = c?.archivos ?? [...(o.toques?.values() ?? [])], orden = {id: o.id, ck: c?.n};
   const el = h('article', {class: 'tarjeta'},
     h('header', {}, fin ? h('span', {text: o.ok ? '✓' : '✕', 'aria-label': o.ok ? 'terminada' : 'falló'}) : h('span', {class: 'latido'}), nombre(o.para),
       h('span', {class: 'seg', 'data-t0': fin ? null : o.t0, text: `${Math.max(0, Math.round(((o.t1 ?? Date.now()) - o.t0) / 1000))} s`})),
     h('div', {class: 'detalle', text: fin ? recortar(o.final, 220) : o.tools.at(-1) ?? recortar(o.texto, 160)}),
     c ? h('div', {class: 'detalle'}, `${c.archivos.length} archivo(s) `, h('span', {class: 'mas', text: `+${c.mas} `}), h('span', {class: 'menos', text: `−${c.menos}`})) : null,
     o.revertido ? h('div', {class: 'detalle menos', text: 'Lince revirtió cambios no permitidos' }) : null,
+    tocados.length ? h('div', {class: 'tocados'}, ...tocados.slice(0, 8).map(a => archivoTocado(a, orden)),
+      tocados.length > 8 ? h('button', {class: 'tocado', type: 'button', text: `+${tocados.length - 8} más`, onclick: () => abrirHoja('Archivos que tocó', () => [h('div', {class: 'tocados'}, ...tocados.map(a => archivoTocado(a, orden, () => hoja.close())))])}) : null) : null,
     h('div', {class: 'acciones'},
       h('button', {class: 'btn peq', type: 'button', text: fin ? 'Ver resultado' : 'Ver orden', onclick: () => abrirHoja(nombre(o.para), () => [md(fin ? o.final : o.texto)])}),
       c ? h('button', {class: 'btn peq', type: 'button', text: 'Ver diff', onclick: () => verDiffCheckpoint(c.n)}) : null,
@@ -512,9 +529,29 @@ async function abrirConversacion(id) {
   cursor.delete(d.sesion.id); datos.delete(d.sesion.id);
   elegir(d.sesion.id); mostrar('chat');
 }
-const listaSesiones = () => sesiones.map(s => h('button', {class: 'fila-lista', type: 'button', onclick: () => { hoja.close(); elegir(s.id); }},
-  h('span', {}, s.nombre, h('small', {text: s.carpeta})), h('span', {class: 'vacio', text: s.id === activa ? '●' : ''})));
-$('btn-sesion').addEventListener('click', () => abrirHoja('Sesiones', listaSesiones));
+/* ---------- equipos: el teléfono puede tener vinculados el PC y el servidor y pasar de uno a otro ---------- */
+let equipos = [];
+async function cargarEquipos() {
+  try { equipos = (await cap().Lince?.equipos?.())?.equipos ?? []; } catch { equipos = []; }
+  const act = equipos.find(e => e.activo), b = $('equipo');
+  b.hidden = !act;
+  if (act) { b.textContent = act.servidor ? 'Servidor' : 'PC'; b.dataset.e = act.servidor ? 'servidor' : 'pc'; b.setAttribute('aria-label', `Equipo: ${act.servidor ? 'servidor' : act.nombre}. Cambiar de equipo`); }
+}
+async function cambiarEquipo(e) {
+  vibrar(); toast(`Pasando a ${e.servidor ? 'el servidor' : e.nombre}…`);
+  try { await cap().Lince.cambiarEquipo({origen: e.origen}); } catch (x) { toast(x?.message || 'No se pudo cambiar de equipo.'); }
+}
+const filaEquipo = e => h('button', {class: 'fila-lista equipo-fila', type: 'button', 'aria-current': e.activo ? 'true' : undefined, onclick: () => { if (!e.activo) { hoja.close(); cambiarEquipo(e); } }},
+  h('span', {}, e.servidor ? 'Servidor' : 'Tu PC', h('small', {text: e.servidor ? 'Trabaja aunque el PC esté apagado' : e.nombre})),
+  h('span', {class: 'vacio', text: e.activo ? 'aquí' : 'cambiar'}));
+const bloqueEquipos = () => cap().Lince?.agregarEquipo ? [h('h2', {text: 'Equipos'}), ...equipos.map(filaEquipo),
+  h('button', {class: 'btn', type: 'button', text: equipos.length > 1 ? 'Vincular otro equipo' : 'Vincular tu PC (o el servidor)', onclick: () => { hoja.close(); cap().Lince.agregarEquipo(); }}),
+  h('h2', {text: `Sesiones de ${equipos.find(e => e.activo)?.servidor ? 'el servidor' : 'este equipo'}`})] : [];
+const listaSesiones = () => [...bloqueEquipos(), ...sesiones.map(s => h('button', {class: 'fila-lista', type: 'button', onclick: () => { hoja.close(); elegir(s.id); }},
+  h('span', {}, s.nombre, h('small', {text: s.carpeta})), h('span', {class: 'vacio', text: s.id === activa ? '●' : ''})))];
+$('btn-sesion').addEventListener('click', () => { abrirHoja('Sesiones', listaSesiones, true); cargarEquipos().then(pintarHoja); });
+$('equipo').addEventListener('click', () => $('btn-sesion').click());
+cargarEquipos();
 
 /* ---------- enviar, borrador y voz ---------- */
 const texto = $('texto');
@@ -611,26 +648,32 @@ window.__agentes = agentesUI; // diagnóstico para las pruebas E2E
 const codigo = crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion: () => activa, pcVivo: () => pcVivo, contenedor: $('v-codigo')});
 window.__codigo = codigo;
 /** El botón Atrás de Android (lo llama `MainActivity`): cierra lo que esté encima. `false` = no había nada que cerrar. */
-window.__atras = () => { if (hoja.open) hoja.close(); else if (codigo.doc) window.history.back(); else if (vinculado && vista !== 'mapa') mostrar('mapa'); else return false; return true; };
+window.__atras = () => { if (hoja.open) hoja.close(); else if (!$('sectores').hidden) menuSector(false); else if (codigo.doc || codigo.visto) window.history.back(); else if (vinculado && vista !== 'mapa') mostrar('mapa'); else return false; return true; };
 let tSis = 0;
 /** Los sistemas cambian a menudo: se agrupa y se vuelve a leer lo que se ve (y el globo de la pestaña). */
 function refrescarSistemas() { if (!vinculado || tSis) return; tSis = setTimeout(() => { tSis = 0; agentesUI.refrescar(); }, 500); }
 function mostrar(v) {
   vista = v;
   for (const s of document.querySelectorAll('.vista')) s.hidden = s.id !== 'v-' + v;
+  const pestaña = v === 'hub' ? 'mapa' : v; // el Hub es la otra cara del Mapa (botón 3D/Hub), no una pestaña
   for (const b of document.querySelectorAll('.tabs button')) {
-    if (b.dataset.v === v) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    if (b.dataset.v === pestaña) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
+  const bv = $('btn-vista'), enHub = v === 'hub';
+  bv.hidden = pestaña !== 'mapa';
+  bv.lastChild.textContent = enHub ? '3D' : 'Hub';
+  bv.setAttribute('aria-label', enHub ? 'Ver el mapa 3D' : 'Ver el Hub del equipo');
+  if (pestaña === 'mapa') try { localStorage.setItem('lince.vista-mapa', v); } catch { /* sin almacenamiento */ }
   verMapas();
   sistema(false);
-  if (v === 'actividad') cargarActividad();
-  if (v === 'agentes') agentesUI.cargar();
+  if (v === 'agentes') { agentesUI.cargar(); cargarActividad(); }
   if (v === 'codigo') codigo.cargar();
   if (v === 'control') cargarControl();
   pintar();
   if (v === 'chat') setTimeout(() => { $('mensajes').scrollTop = $('mensajes').scrollHeight; }, 90);
 }
-for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => mostrar(b.dataset.v));
+for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => mostrar(b.dataset.v === 'mapa' ? (localStorage.getItem('lince.vista-mapa') === 'hub' ? 'hub' : 'mapa') : b.dataset.v));
+$('btn-vista').addEventListener('click', () => { vibrar(); mostrar(vista === 'hub' ? 'mapa' : 'hub'); });
 /* ---------- sectores: Órbitas y los cerebros (solo lectura). Siempre se abre en Órbitas. ---------- */
 let sector = 'orbes';
 const cerebros = crearCerebros({lienzo: $('cerebro-lienzo'), buscar: $('cerebro-buscar'), resultados: $('cerebro-resultados'), info: $('cerebro-info')},
@@ -645,14 +688,18 @@ function verMapas() {
 function irSector(s) {
   if (s === sector) return;
   sector = s;
-  for (const b of $('sectores').querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.s === s));
+  for (const b of $('sectores').querySelectorAll('button')) { b.setAttribute('aria-pressed', String(b.dataset.s === s)); if (b.dataset.s === s) $('sector-nom').textContent = b.textContent; }
   $('escena').hidden = $('pildora').hidden = s !== 'orbes';
   $('cerebro').hidden = s === 'orbes';
   pintarBarraHijos();
   verMapas();
   cerebros.mostrar(s === 'orbes' ? null : s);
 }
-for (const b of $('sectores').querySelectorAll('button')) b.addEventListener('click', () => irSector(b.dataset.s));
+/** Los sectores van en un menú pequeño arriba a la izquierda: la parte de abajo queda para el mapa y las pestañas. */
+function menuSector(abrir = $('sectores').hidden) { $('sectores').hidden = !abrir; $('btn-sector').setAttribute('aria-expanded', String(abrir)); }
+$('btn-sector').addEventListener('click', () => menuSector());
+for (const b of $('sectores').querySelectorAll('button')) b.addEventListener('click', () => { menuSector(false); irSector(b.dataset.s); });
+document.addEventListener('pointerdown', e => { if (!$('sectores').hidden && !e.target.closest('#sectores, #btn-sector')) menuSector(false); });
 async function leerItem(x, boton) {
   boton.disabled = true;
   try {

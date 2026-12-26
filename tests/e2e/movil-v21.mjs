@@ -135,7 +135,7 @@ try {
     }
   };
   const irSector = async s => {
-    await pag.locator(`#sectores button[data-s="${s}"]`).tap();
+    await pag.locator('#btn-sector').tap(); await pag.locator(`#sectores button[data-s="${s}"]`).tap();
     return esperar(async () => { const d = await diag(); return d && d.sector === s && d.nodos > 0 ? d : null; }, 40000);
   };
   const abrirFicha = async texto => {
@@ -177,7 +177,7 @@ try {
   assert.ok((await diag()).sel >= 0, 'tocar una estrella la selecciona');
   await cerrarHoja();
   // Volver a Órbitas libera el cerebro, y entrar de nuevo lo vuelve a armar.
-  await pag.locator('#sectores button[data-s="orbes"]').tap();
+  await pag.locator('#btn-sector').tap(); await pag.locator('#sectores button[data-s="orbes"]').tap();
   await esperar(async () => (await diag()).sector === null && (await diag()).nodos === 0);
   assert.equal(await pag.$$eval('#cerebro-lienzo canvas', l => l.length), 0, 'sin lienzo 3D del cerebro en Órbitas');
   await irSector('archivos');

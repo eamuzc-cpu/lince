@@ -72,6 +72,26 @@ puede_dirigir = false
 color = "#4CC9B0"
 timeout_s = 600
 
+# OpenAI Codex: CLI «codex» instalada con npm (npm install -g @openai/codex). agentes/agente-codex.ps1 localiza su codex.ps1.
+[[modelos]]
+id = "codex-6-3-astra"
+nombre = "Codex 6.3 Astra"
+etiqueta = "OpenAI gpt-6.3-astra"
+comando = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "{orq}/agentes/agente-codex.ps1",
+           "exec", "--skip-git-repo-check", "-s", "workspace-write", "-m", "gpt-6.3-astra",
+           "-c", "model_reasoning_effort={nivel}", "{pedido_corto}"]
+niveles = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
+nivel_defecto = "medium"
+formato = "texto"
+entrada = "archivo"
+costo = "cuota"
+tiene_terminal = true
+puede_editar = true
+puede_dirigir = false
+nota_tecnica = "Eres OpenAI Codex. Trabajas en la carpeta del proyecto con tu propio sandbox; al terminar resume en pocas líneas qué archivos cambiaste."
+color = "#10A37F"
+timeout_s = 900
+
 # ---------------------------------------------------------------------
 # Otros motores (apagados). Descomenta el que uses y pon su llave en Configuración › Llaves de API.
 # ---------------------------------------------------------------------

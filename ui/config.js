@@ -172,7 +172,7 @@ export async function abrirConfig(ctx) {
     const pintarLista = () => {
       lista.replaceChildren();
       for (const m of mods) {
-        const usos = [C.toml.director, ...C.toml.agentes].filter(a => a.modelo_id === m.id).map(a => a.nombre);
+        const usos = [C.toml.director, ...C.toml.agentes].filter(a => (a.modelo_id ?? '').split('#')[0] === m.id).map(a => a.nombre);
         const fila = h('div', {class: 'cfg-ag', 'data-id': m.id},
           h('span', {class: 'pt', style: `background:${/^#[0-9a-f]{6}$/i.test(m.color) ? m.color : '#888'}`}),
           h('b', {text: m.nombre}),
@@ -272,11 +272,19 @@ export async function abrirConfig(ctx) {
   }
   const opcionesModelos = (incluirInline = false) => [
     ...(incluirInline ? [['', '— Comando personalizado (sin catálogo) —']] : [['', '— Ninguno —']]),
-    ...(C.toml.modelos ?? []).map(m => [m.id, `${m.etiqueta || m.nombre} (${COSTO_ETQ[m.costo] ?? m.costo})`]),
+    // Un modelo con niveles da una opción por nivel («neon#high»), la misma referencia que guarda el lince.toml.
+    ...(C.toml.modelos ?? []).flatMap(m => {
+      const base = m.etiqueta || m.nombre, costo = COSTO_ETQ[m.costo] ?? m.costo;
+      return m.niveles?.length ? m.niveles.map(n => [`${m.id}#${n}`, `${base} · ${n} (${costo})`]) : [[m.id, `${base} (${costo})`]];
+    }),
   ];
+  /** `respaldo_id` es una cadena separada por comas: el 1.º y el 2.º respaldo. */
+  const respaldosDe = r => (r ?? '').split(',').map(s => s.trim()).filter(Boolean);
+  const unirRespaldos = (...sels) => sels.map(s => s.value).filter(Boolean).join(', ') || null;
   function editorAgente(a, nuevo, alGuardar) {
     const esDir = a.id === 'director';
-    const nombre = txt(a.nombre), modSel = sel(a.modelo_id ?? '', opcionesModelos(true)), respSel = sel(a.respaldo_id ?? '', opcionesModelos(false));
+    const [r1, r2] = respaldosDe(a.respaldo_id);
+    const nombre = txt(a.nombre), modSel = sel(a.modelo_id ?? '', opcionesModelos(true)), respSel = sel(r1 ?? '', opcionesModelos(false)), respSel2 = sel(r2 ?? '', opcionesModelos(false));
     const modelo = txt(a.modelo), rol = h('textarea', {rows: '2'}), col = color(a.color), tim = num(a.timeout_s, 10, 7200);
     const promptPuesto = h('textarea', {rows: '2', placeholder: 'Opcional: si lo dejas vacío usa la plantilla global de trabajadores. Placeholders: {{nombre}}, {{modelo}}, {{rol}}, {{orden}}'});
     promptPuesto.value = a.prompt_agente ?? '';
@@ -289,7 +297,7 @@ export async function abrirConfig(ctx) {
     modSel.addEventListener('change', syncInline); syncInline();
     const res = h('div', {class: 'cfg-prueba'});
     const leerForm = () => ({
-      ...a, nombre: nombre.value, modelo_id: modSel.value || null, respaldo_id: respSel.value || null,
+      ...a, nombre: nombre.value, modelo_id: modSel.value || null, respaldo_id: unirRespaldos(respSel, respSel2),
       modelo: modelo.value, rol: rol.value, prompt_agente: promptPuesto.value,
       color: col.t.value, timeout_s: Number(tim.value), activo: act.i.checked, solo_lectura: lec.i.checked,
       critico: cri.i.checked, economico: eco.i.checked, entrada: ent.value, formato: fmt.value, comando: cmd.valor(), reanudar: rea.valor(),
@@ -309,7 +317,7 @@ export async function abrirConfig(ctx) {
     };
     return h('div', {class: 'cfg-editor'},
       h('div', {class: 'cfg-fila'}, campo('Nombre del puesto', nombre), campo('Color', col.el), campo('Timeout (s; Claude Code no tiene)', tim)),
-      h('div', {class: 'cfg-fila'}, campo('Modelo asignado', modSel), campo('Respaldo automático (si falla o sin cuota)', respSel)),
+      h('div', {class: 'cfg-fila'}, campo('Modelo asignado', modSel), campo('Respaldo automático (si falla o sin cuota)', respSel), campo('2.º respaldo (si también falla)', respSel2)),
       campo('Rol (qué tareas recibe del Director)', rol),
       esDir ? '' : campo('Prompt propio del puesto (opcional)', promptPuesto),
       esDir ? '' : h('div', {class: 'cfg-fila'}, act.el, lec.el, cri.el, eco.el),
@@ -396,15 +404,17 @@ export async function abrirConfig(ctx) {
     const t = C.toml, rondas = num(t.servidor.max_rondas, 1, 20), chars = num(t.servidor.max_chars_resultado, 500, 50000, 100), extra = h('textarea', {rows: '3'});
     extra.value = t.director.prompt_extra ?? '';
     const dirMod = sel(t.director.modelo_id ?? '', opcionesModelos(false));
-    const dirResp = sel(t.director.respaldo_id ?? '', opcionesModelos(false));
+    const [d1, d2] = respaldosDe(t.director.respaldo_id);
+    const dirResp = sel(d1 ?? '', opcionesModelos(false)), dirResp2 = sel(d2 ?? '', opcionesModelos(false));
     const guardarDirMod = async () => {
       if (!dirMod.value) return;
-      const r = await json('PUT', '/api/director/modelo', {modelo_id: dirMod.value, respaldo_id: dirResp.value});
+      const r = await json('PUT', '/api/director/modelo', {modelo_id: dirMod.value, respaldo_id: unirRespaldos(dirResp, dirResp2) ?? ''});
       if (!r.ok) { avisar(String(await leer(r)), true); return; }
       await cargar(); avisar('Director global y respaldo actualizados en caliente.'); pintar();
     };
     dirMod.addEventListener('change', guardarDirMod);
     dirResp.addEventListener('change', guardarDirMod);
+    dirResp2.addEventListener('change', guardarDirMod);
 
     const olv = btn('Olvidar la sesión del director de esta pestaña', async () => {
       const a = sesionActiva(); if (!a) return;
@@ -466,7 +476,7 @@ export async function abrirConfig(ctx) {
 
     return [
       h('h3', {class: 'cfg-apartado', text: 'Director activo'}),
-      h('div', {class: 'cfg-fila'}, campo('Modelo del Director global', dirMod, 'También cambiable en 1 clic desde la barra superior (o por pestaña).'), campo('Respaldo automático del Director (si se agota cuota)', dirResp)),
+      h('div', {class: 'cfg-fila'}, campo('Modelo del Director global', dirMod, 'También cambiable en 1 clic desde la barra superior (o por pestaña).'), campo('Respaldo automático del Director (si se agota cuota)', dirResp), campo('2.º respaldo del Director', dirResp2)),
       h('div', {class: 'cfg-fila'}, campo('Rondas máximas por mensaje', rondas), campo('Caracteres visibles por resultado', chars, 'El resto queda en disco.')),
       olv,
       botonesSeccion('director', () => guardarSeccion('director', {max_rondas: Number(rondas.value), max_chars_resultado: Number(chars.value), prompt_extra: extra.value})),
@@ -732,6 +742,8 @@ export async function abrirConfig(ctx) {
     const temaEd = sel(a.tema_editor ?? 'grafito', [['grafito', 'Grafito (gris, por defecto)'], ['obsidiana', 'Obsidiana (casi negro)'], ['claro', 'Claro'], ['contraste', 'Alto contraste']]);
     temaEd.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, tema_editor: temaEd.value}));
     gasto.i.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, mostrar_gasto: gasto.i.checked}));
+    const aspecto = sel(a.aspecto_orbes ?? 'orbes', [['orbes', 'Orbes (esferas, como siempre)'], ['planetas', 'Planetas (cada agente con su mundo)']]);
+    aspecto.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, aspecto_orbes: aspecto.value}));
     const et = chk('Mostrar etiquetas de estado en el mapa', a.mostrar_etiquetas), tam = num(a.tamano_fuente, 90, 130, 5);
     const mov = sel(a.movimiento, [['animado', 'Siempre animado'], ['sistema', 'Seguir a Windows'], ['reducido', 'Reducido']]);
     const winApagado = !!C.windows_reduce;
@@ -769,7 +781,8 @@ export async function abrirConfig(ctx) {
     const medir = () => {
       let m = null;
       try { m = typeof ctx.constelacion === 'function' ? ctx.constelacion() : null; } catch { m = null; }
-      if (!m) { indicador.dataset.e = ''; indicador.textContent = 'Abre Archivos o Historial para ver los fps.'; return; }
+      if (!m) { indicador.dataset.e = ''; indicador.textContent = 'Abre Órbitas, Archivos o Historial para ver los fps.'; return; }
+      if (m.orbitas) { indicador.dataset.e = 'ok'; indicador.textContent = [`${Math.round(Number(m.fps) || 0)} fps`, 'Órbitas', m.resolucion ? `resolución ×${m.resolucion}` : '', m.reposo ? 'en reposo (más lento a propósito)' : ''].filter(Boolean).join(' · '); return; }
       const partes = [`${Math.round(Number(m.fps) || 0)} fps`, `${miles(m.nodos ?? 0)} nodos`, `${miles(m.aristas ?? 0)} aristas`];
       if (Number.isFinite(m.mostrando) && Number.isFinite(m.total) && m.mostrando < m.total) partes.push(`mostrando ${miles(m.mostrando)} de ${miles(m.total)}`);
       indicador.dataset.e = 'ok'; indicador.textContent = partes.join(' · ');
@@ -780,7 +793,7 @@ export async function abrirConfig(ctx) {
     const constelacion = () => ({constelacion_calidad: Number(cal.value), constelacion_max_nodos: Number(maxNodos.value), constelacion_auto: auto.i.checked, constelacion_girar: girar.i.checked,
       constelacion_guardar_notas: guardarNotas.i.checked, constelacion_carpeta_notas: carpetaNotas.value});
     const datos = () => ({velocidad_orbitas: Number(v.value), auto_rotacion: ar.i.checked, densidad_estrellas: Number(est.value), mostrar_etiquetas: et.i.checked,
-      tamano_fuente: Number(tam.value), movimiento: mov.value, mostrar_gasto: gasto.i.checked, tema_editor: temaEd.value, ...constelacion()});
+      tamano_fuente: Number(tam.value), movimiento: mov.value, mostrar_gasto: gasto.i.checked, tema_editor: temaEd.value, aspecto_orbes: aspecto.value, ...constelacion()});
     // El PUT reemplaza Apariencia entera: se manda siempre el objeto completo. En el cambio
     // inmediato se parte de lo ya guardado para no arrastrar ediciones a medias de otros campos.
     for (const el of [cal, maxNodos, auto.i, girar.i, guardarNotas.i, carpetaNotas]) el.addEventListener('change', () => guardarSeccion('apariencia', {...C.prefs.apariencia, ...constelacion()}));
@@ -790,6 +803,7 @@ export async function abrirConfig(ctx) {
       h('h3', {class: 'cfg-apartado', text: 'Barra de arriba'}), gasto.el,
       h('h3', {class: 'cfg-apartado', text: 'Editor de código'}), campo('Tema', temaEd, 'Colores de las pestañas de código. Se aplica al momento.'),
       h('h3', {class: 'cfg-apartado', text: 'Mapa'}),
+      campo('Aspecto de los orbes', aspecto, 'Planetas: Lógica es una ciudad con naves, Mecánico un planeta de robots… Un agente sin diseño propio recibe un planeta de su color. Se aplica al momento.'),
       h('div', {class: 'cfg-fila'}, campo('Velocidad de las órbitas (0 = quietas, 1 = normal)', v), campo('Densidad de estrellas del fondo (0–3)', est, 'Se aplica al recargar la página.')), ar.el, et.el,
       campo('Tamaño de fuente de los cajones (%)', tam), h('h3', {class: 'cfg-apartado', text: 'Constelación'}),
       campo('Máximo de nodos', maxNodos, '«Todos» dibuja el grafo completo; un tope ayuda si el equipo va lento.'),

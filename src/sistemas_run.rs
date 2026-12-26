@@ -58,6 +58,10 @@ pub struct Vivo {
     pub ultimo: Mutex<String>,
     parada: Mutex<Option<(Fase, String)>>,
     dir: PathBuf,
+    /// Lo que hace cada agente ahora (estado, orden en curso, último paso), para el cuadro de actividad. Solo en memoria.
+    actividad: Mutex<BTreeMap<String, Value>>,
+    /// El último bloque `PLAN:` del director: qué está hecho, en curso y pendiente.
+    plan: Mutex<String>,
 }
 
 #[derive(Default)]
@@ -84,6 +88,8 @@ fn nuevo_vivo(s: Sistema, dir: PathBuf) -> Arc<Vivo> {
         ultimo: Mutex::default(),
         parada: Mutex::default(),
         dir,
+        actividad: Mutex::default(),
+        plan: Mutex::default(),
     })
 }
 
@@ -157,6 +163,56 @@ impl Vivo {
         l(&self.datos).equipo.is_empty()
     }
 
+    /// Anota en el cuadro de actividad lo que dice un evento de su sesión.
+    fn seguir(&self, ev: &Value) {
+        let corto = |v: &Value, n: usize| v.as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(n).collect::<String>();
+        let ahora = crate::eventos::ahora_ms();
+        let quien = match ev["t"].as_str() {
+            Some("orden") => &ev["para"],
+            Some("resultado") => &ev["de"],
+            Some("chat") if ev["de"] == json!("director") => {
+                let texto = ev["texto"].as_str().unwrap_or("");
+                if let Some(i) = texto.find("PLAN:") {
+                    *l(&self.plan) = texto[i + 5..].chars().take(1500).collect::<String>().trim().to_string();
+                }
+                return;
+            }
+            Some("estado" | "herramienta" | "log") => &ev["agente"],
+            _ => return,
+        };
+        let Some(id) = quien.as_str() else { return };
+        let mut a = l(&self.actividad);
+        let e = a.entry(id.to_string()).or_insert_with(|| json!({}));
+        match ev["t"].as_str() {
+            Some("estado") => {
+                if e["estado"] != ev["estado"] {
+                    e["estado"] = ev["estado"].clone();
+                    e["desde"] = json!(ahora);
+                }
+            }
+            Some("orden") => {
+                let texto = ev["texto"].as_str().unwrap_or("");
+                e["orden"] = json!(corto(&json!(texto.rsplit("</contrato_de_mision>").next().unwrap_or(texto)), 400));
+                e["orden_desde"] = json!(ahora);
+                e["ultimo"] = json!("recibió la orden");
+                e["ultimo_ts"] = json!(ahora);
+            }
+            Some("resultado") => {
+                e["orden"] = Value::Null;
+                e["ultimo"] = json!(format!("{} {}", if ev["ok"] == json!(false) { "✗" } else { "✓" }, corto(&ev["resumen"], 240)));
+                e["ultimo_ts"] = json!(ahora);
+            }
+            Some("herramienta") => {
+                e["ultimo"] = json!(format!("{} {}", corto(&ev["nombre"], 40), corto(&ev["detalle"], 160)));
+                e["ultimo_ts"] = json!(ahora);
+            }
+            _ => {
+                e["ultimo"] = json!(corto(&ev["texto"], 200));
+                e["ultimo_ts"] = json!(ahora);
+            }
+        }
+    }
+
     fn apuntar(&self, linea: String) {
         let mut s = l(&self.datos);
         s.bitacora.push(linea);
@@ -173,7 +229,9 @@ impl Vivo {
             "Eres el director del sistema «{}» dentro de Lince. Diriges a tus subagentes; tú no tienes herramientas.\n\
              Tus reglas: {}\n\n{}\n\
              El contrato de misión que llega en cada mensaje manda sobre todo lo demás y no se puede cambiar. \
-             No puedes crear otros sistemas ni ordenar a nadie fuera de tu equipo.\n{}",
+             No puedes crear otros sistemas ni ordenar a nadie fuera de tu equipo.\n\
+             Empieza cada mensaje tuyo con un bloque `PLAN:` de máximo 10 líneas, una por paso: `✓` hecho, `▸` en curso, `○` falta. \
+             El usuario lo ve en vivo para seguir tu trabajo.\n{}",
             s.nombre,
             if s.rol.is_empty() { "cumple el contrato con el menor gasto posible" } else { &s.rol },
             crate::prompts::protocolo_protegido(s.presupuesto.unwrap_or(sistemas::DEFECTO).turnos),
@@ -874,19 +932,25 @@ fn linea_de_bitacora(ev: &Value) -> Option<String> {
 /// Órdenes, resultados y estados del sistema llegan a la pestaña que lo encargó como `sistema_ev` (nunca como propios).
 fn reenviar(est: &Estado, ses: &Sesion, id: &str) {
     let Some(vivo) = ses.sistema.get().cloned() else { return };
-    let Some(origen) = vivo.origen(est) else { return };
+    // Sin la pestaña que lo encargó (p. ej. uno importado): la bitácora y la actividad se anotan igual.
+    let origen = vivo.origen(est);
     let (mut rx, id) = (ses.bus.suscribir_desde(None).rx, id.to_string());
     tokio::spawn(async move {
         use tokio::sync::broadcast::error::RecvError;
         loop {
             match rx.recv().await {
                 Ok(ev) => {
+                    vivo.seguir(&ev);
                     if let Some(linea) = linea_de_bitacora(&ev) {
                         vivo.apuntar(linea);
-                        origen.bus.emitir(json!({"t": "sistemas"}));
+                        if let Some(o) = &origen {
+                            o.bus.emitir(json!({"t": "sistemas"}));
+                        }
                     }
-                    if matches!(ev["t"].as_str(), Some("orden" | "resultado" | "estado" | "herramienta")) {
-                        origen.bus.emitir(json!({"t": "sistema_ev", "id": id, "ev": ev}));
+                    if let Some(o) = &origen
+                        && matches!(ev["t"].as_str(), Some("orden" | "resultado" | "estado" | "herramienta"))
+                    {
+                        o.bus.emitir(json!({"t": "sistema_ev", "id": id, "ev": ev}));
                     }
                 }
                 Err(RecvError::Lagged(_)) => {}
@@ -1729,6 +1793,8 @@ pub async fn listar(State(est): State<Compartido>) -> Json<Value> {
             let numeros = crate::mejora::resumen(&s.metricas);
             j["empeora"] = json!(crate::mejora::empeora(&numeros));
             j["resumen"] = json!(numeros);
+            j["actividad"] = json!(*l(&v.actividad));
+            j["plan"] = json!(*l(&v.plan));
             j
         })
         .collect();

@@ -271,7 +271,7 @@ async fn manejar(State(a): State<Arc<Archivos>>, req: Request) -> Response {
     servir(&real, ct, req.headers().get(header::RANGE).and_then(|v| v.to_str().ok())).await
 }
 
-async fn servir(real: &Path, ct: &'static str, rango_cab: Option<&str>) -> Response {
+pub(crate) async fn servir(real: &Path, ct: &'static str, rango_cab: Option<&str>) -> Response {
     let Ok(mut f) = tokio::fs::File::open(real).await else { return texto(StatusCode::NOT_FOUND, "no se pudo abrir") };
     let Ok(len) = f.metadata().await.map(|m| m.len()) else { return texto(StatusCode::NOT_FOUND, "no se pudo leer") };
     let pedido = rango_cab.and_then(|c| rango(c, len));
@@ -384,6 +384,14 @@ fn relativa(ses: &Sesion, texto: &str) -> Result<String, ErrVista> {
 
 /// Comprueba la ruta y deja listo su servidor: devuelve la URL aislada que cargará el visor.
 pub async fn preparar(est: &Compartido, ses: &Arc<Sesion>, ruta: &str) -> Result<Vista, ErrVista> {
+    let (real, rel) = validar(est, ses, ruta)?;
+    let a = asegurar(est, ses).await.map_err(|e| ErrVista::Otro(format!("no se pudo abrir el servidor de la vista previa: {e}")))?;
+    let nombre = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Vista { url: url_de(a.puerto, &rel), tipo: tipo_de(&real), nombre, ruta: rel })
+}
+
+/// La ruta pedida, ya dentro de la sesión y sin nada vedado: (archivo real, relativa con `/`). Una carpeta pasa a su index.html.
+pub fn validar(est: &Compartido, ses: &Sesion, ruta: &str) -> Result<(PathBuf, String), ErrVista> {
     let rel = relativa(ses, ruta)?;
     let segs = segmentos(&rel).map_err(|_| ErrVista::Fuera("ruta no válida".into()))?;
     let real = resolver(&ses.carpeta, &est.orq, &segs).map_err(|e| match e {
@@ -399,9 +407,7 @@ pub async fn preparar(est: &Compartido, ses: &Arc<Sesion>, ruta: &str) -> Result
     } else {
         (real, rel)
     };
-    let a = asegurar(est, ses).await.map_err(|e| ErrVista::Otro(format!("no se pudo abrir el servidor de la vista previa: {e}")))?;
-    let nombre = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Vista { url: url_de(a.puerto, &rel), tipo: tipo_de(&real), nombre, ruta: rel })
+    Ok((real, rel))
 }
 
 /// El director (o la UI) abre algo en la vista previa: se valida y se avisa a las pestañas con el evento `vista`.

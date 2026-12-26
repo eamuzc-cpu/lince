@@ -8,7 +8,8 @@ $raiz = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $env:PATH = "$HOME\.cargo\bin;$env:PATH"
 $cargoAntes = $env:CARGO_HOME
 $env:CARGO_HOME = Join-Path $env:ProgramData 'lince-cargo'
-$env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$raiz=lince"
+# +crt-static: sin esto el .exe pide VCRUNTIME140.dll (el runtime de Visual C++), que muchos PC no tienen. RUSTFLAGS reemplaza a .cargo/config.toml.
+$env:RUSTFLAGS = "-C target-feature=+crt-static --remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$($env:CARGO_HOME)=cargo --remap-path-prefix=$raiz=lince"
 
 Push-Location $raiz
 try {

@@ -28,11 +28,13 @@ pub struct Servidor {
     pub max_chars_resultado: usize,
     /// Alias SSH del servidor con Lince (botón «Servidor»). Vacío: el botón explica cómo configurarlo.
     pub remoto_ssh: Option<String>,
+    /// Dónde deja el PC los proyectos que trae del servidor (botón ⇄). Vacío: `~/Lince-proyectos`.
+    pub remoto_carpeta: Option<String>,
 }
 
 impl Default for Servidor {
     fn default() -> Self {
-        Self { puerto: 7878, max_rondas: 6, max_chars_resultado: 4000, remoto_ssh: None }
+        Self { puerto: 7878, max_rondas: 6, max_chars_resultado: 4000, remoto_ssh: None, remoto_carpeta: None }
     }
 }
 
@@ -104,6 +106,30 @@ pub struct ModeloCfg {
     pub color: String,
     #[serde(default = "timeout_defecto")]
     pub timeout_s: u64,
+    /// Niveles elegibles (p. ej. low/medium/high): el comando lleva `{nivel}` y cada puesto elige uno con
+    /// `modelo_id = "id#nivel"`. Vacío: el modelo no tiene niveles.
+    pub niveles: Vec<String>,
+    /// Nivel cuando la referencia no trae `#nivel`; vacío = el primero de `niveles`.
+    pub nivel_defecto: String,
+}
+
+/// `"neon#high"` → `("neon", Some("high"))`; sin `#`, el nivel es `None`.
+pub fn partir_ref(r: &str) -> (&str, Option<&str>) {
+    match r.split_once('#') {
+        Some((a, b)) => (a.trim(), Some(b.trim()).filter(|s| !s.is_empty())),
+        None => (r.trim(), None),
+    }
+}
+
+/// Los ids de una lista separada por comas (`respaldo_id = "opus-agy#high, opus-5-5"`), en orden y sin vacíos.
+pub fn lista_ids(s: Option<&str>) -> Vec<&str> {
+    s.map(|s| s.split(',').map(str::trim).filter(|x| !x.is_empty()).collect()).unwrap_or_default()
+}
+
+/// El modelo del catálogo para una referencia `id` o `id#nivel`, ya resuelto con su nivel.
+fn buscar_modelo(modelos: &[ModeloCfg], r: &str) -> Option<ModeloCfg> {
+    let (base, nivel) = partir_ref(r);
+    modelos.iter().find(|m| m.id == base)?.con_nivel(nivel)
 }
 
 impl Default for ModeloCfg {
@@ -124,6 +150,8 @@ impl Default for ModeloCfg {
             nota_tecnica: String::new(),
             color: color_defecto(),
             timeout_s: timeout_defecto(),
+            niveles: vec![],
+            nivel_defecto: String::new(),
         }
     }
 }
@@ -131,6 +159,41 @@ impl Default for ModeloCfg {
 impl ModeloCfg {
     pub fn proveedor(&self) -> Option<Proveedor> {
         proveedor_de(self.formato, &self.comando)
+    }
+
+    /// El nivel que se usa si la referencia no lo dice (`None` si el modelo no tiene niveles).
+    pub fn nivel_por_defecto(&self) -> Option<&str> {
+        let d = self.nivel_defecto.trim();
+        if d.is_empty() { self.niveles.first().map(String::as_str) } else { Some(d) }
+    }
+
+    /// Copia lista para un nivel: `{nivel}` reemplazado en el comando, id `base#nivel` y el nivel en nombre y etiqueta.
+    /// `None` si el nivel no está en `niveles` (o si piden un nivel a un modelo que no tiene).
+    pub fn con_nivel(&self, nivel: Option<&str>) -> Option<ModeloCfg> {
+        if self.niveles.is_empty() {
+            return nivel.is_none().then(|| self.clone());
+        }
+        let n = nivel.or_else(|| self.nivel_por_defecto())?;
+        if !self.niveles.iter().any(|x| x == n) {
+            return None;
+        }
+        let mut m = self.clone();
+        for a in &mut m.comando {
+            *a = a.replace("{nivel}", n);
+        }
+        let base = if self.etiqueta.is_empty() { &self.nombre } else { &self.etiqueta };
+        m.etiqueta = format!("{base} · {n}");
+        m.nombre = format!("{} · {n}", self.nombre);
+        m.id = format!("{}#{n}", self.id);
+        Some(m)
+    }
+
+    /// Una entrada por nivel (o el modelo tal cual si no tiene niveles): lo que ofrecen los selectores.
+    pub fn variantes(&self) -> Vec<ModeloCfg> {
+        if self.niveles.is_empty() {
+            return vec![self.clone()];
+        }
+        self.niveles.iter().filter_map(|n| self.con_nivel(Some(n))).collect()
     }
 }
 
@@ -342,6 +405,11 @@ impl AgenteCfg {
         }
     }
 
+    /// La cadena de respaldos en el orden en que se prueban (`respaldo_id` admite varios separados por comas).
+    pub fn respaldos(&self) -> Vec<&str> {
+        lista_ids(self.respaldo_id.as_deref())
+    }
+
     /// Un agente de `agy` con un modelo de Claude o GPT gasta el otro grupo de cuotas.
     pub fn usa_modelo_de_terceros(&self) -> bool {
         self.comando.windows(2).any(|w| w[0] == "--model" && (w[1].to_lowercase().contains("claude") || w[1].to_lowercase().contains("gpt")))
@@ -353,6 +421,12 @@ impl AgenteCfg {
         self.modelo_id = Some(m.id.clone());
         self.modelo = if m.etiqueta.is_empty() { m.nombre.clone() } else { m.etiqueta.clone() };
         self.comando = m.comando.clone();
+        // Un modelo con niveles aplicado sin `#nivel` (lo normal ya viene resuelto por `con_nivel`): su nivel por defecto.
+        if let Some(n) = m.nivel_por_defecto() {
+            for a in &mut self.comando {
+                *a = a.replace("{nivel}", n);
+            }
+        }
         self.formato = m.formato;
         self.entrada = m.entrada;
         self.reanudar = m.reanudar.clone();
@@ -361,6 +435,13 @@ impl AgenteCfg {
         self.tiene_terminal = m.tiene_terminal;
         if self.nota_tecnica.is_empty() {
             self.nota_tecnica = m.nota_tecnica.clone();
+        }
+        // Codex en un puesto de solo lectura: su propio sandbox también, para que no pueda escribir aunque se lo pidan.
+        if self.solo_lectura
+            && self.comando.iter().any(|a| Path::new(a).file_stem().is_some_and(|n| n.eq_ignore_ascii_case("codex")))
+            && let Some(s) = self.comando.iter_mut().find(|a| *a == "workspace-write")
+        {
+            *s = "read-only".into();
         }
         let es_nvidia = self.comando.iter().any(|a| a.to_lowercase().contains("agente-nvidia.ps1"));
         if es_nvidia {
@@ -434,16 +515,28 @@ impl Config {
         Ok(cfg)
     }
 
+    /// El modelo base del catálogo (`id` o `id#nivel`: el nivel se ignora; para usarlo, `modelo_para`).
     pub fn modelo(&self, id: &str) -> Option<&ModeloCfg> {
-        self.modelos.iter().find(|m| m.id == id)
+        let base = partir_ref(id).0;
+        self.modelos.iter().find(|m| m.id == base)
+    }
+
+    /// El modelo listo para lanzar con su nivel (`None` si no existe o no tiene ese nivel).
+    pub fn modelo_para(&self, r: &str) -> Option<ModeloCfg> {
+        buscar_modelo(&self.modelos, r)
+    }
+
+    /// Todos los modelos con cada nivel como una opción aparte (lo que muestran los selectores).
+    pub fn variantes(&self) -> Vec<ModeloCfg> {
+        self.modelos.iter().flat_map(ModeloCfg::variantes).collect()
     }
 
     /// Devuelve una copia de `base` resuelta con el modelo `modelo_id` (para override por pestaña o respaldo automático).
     pub fn resolver_con_modelo(&self, base: &AgenteCfg, modelo_id: &str, es_director: bool) -> Option<AgenteCfg> {
-        let m = self.modelo(modelo_id)?;
+        let m = self.modelo_para(modelo_id)?;
         let mut copia = base.clone();
         copia.nota_tecnica.clear();
-        copia.aplicar_modelo(m, es_director);
+        copia.aplicar_modelo(&m, es_director);
         if es_director && !m.color.is_empty() {
             copia.color = m.color.clone();
         }
@@ -453,9 +546,20 @@ impl Config {
     /// Director de respaldo: el `respaldo_id` del principal; sin él, el primer modelo que pueda dirigir y sea de OTRO proveedor
     /// (con la misma cuota no serviría), con preferencia por `agy-stream` (Gemini).
     pub fn respaldo_del_director(&self, principal: &AgenteCfg) -> Option<AgenteCfg> {
+        self.respaldos_del_director(principal).into_iter().next()
+    }
+
+    /// La cadena completa de respaldos del Director, en el orden de `respaldo_id`; sin ninguno válido, el automático.
+    pub fn respaldos_del_director(&self, principal: &AgenteCfg) -> Vec<AgenteCfg> {
         let mio = principal.modelo_id.as_deref();
-        if let Some(r) = principal.respaldo_id.as_deref().map(str::trim).filter(|r| !r.is_empty() && Some(*r) != mio) {
-            return self.resolver_con_modelo(principal, r, true);
+        let explicitos: Vec<AgenteCfg> = principal
+            .respaldos()
+            .into_iter()
+            .filter(|r| Some(*r) != mio)
+            .filter_map(|r| self.resolver_con_modelo(principal, r, true))
+            .collect();
+        if !explicitos.is_empty() {
+            return explicitos;
         }
         let mut c: Vec<AgenteCfg> = self
             .modelos
@@ -465,7 +569,7 @@ impl Config {
             .filter(|a| a.proveedor() != principal.proveedor())
             .collect();
         c.sort_by_key(|a| a.formato != Formato::AgyStream);
-        c.into_iter().next()
+        c.into_iter().take(1).collect()
     }
 
     /// Director efectivo para una pestaña: si tiene override válido lo usa; si no, el global.
@@ -495,10 +599,10 @@ impl Config {
         let modelos = self.modelos.clone();
         let resolver = |a: &mut AgenteCfg, es_dir: bool| -> Result<()> {
             if let Some(ref mid) = a.modelo_id.clone().filter(|s| !s.trim().is_empty()) {
-                let Some(m) = modelos.iter().find(|x| &x.id == mid) else {
-                    bail!("el puesto '{}' apunta al modelo desconocido '{}'", a.id, mid);
+                let Some(m) = buscar_modelo(&modelos, mid) else {
+                    bail!("el puesto '{}' apunta al modelo desconocido (o a un nivel que no tiene) '{}'", a.id, mid);
                 };
-                a.aplicar_modelo(m, es_dir);
+                a.aplicar_modelo(&m, es_dir);
                 if es_dir && !m.color.is_empty() {
                     a.color = m.color.clone();
                 }
@@ -539,17 +643,24 @@ mod tests {
         let ruta = Path::new(env!("CARGO_MANIFEST_DIR")).join("lince.toml");
         let Ok(texto) = std::fs::read_to_string(&ruta) else { return }; // no está en el repo: nada que validar
         let cfg = Config::desde_texto(&texto).expect("lince.toml debe ser válido");
-        if cfg.modelo("neon-high").is_none() {
+        if cfg.modelo("orquestador-neon").is_none() {
             return; // lo de abajo describe un equipo concreto; otro catálogo solo tiene que ser válido
         }
-        // Claude dirige; Gemini entra solo si se acaba la cuota de Claude (pedido del usuario).
-        assert_eq!(cfg.director.modelo_id.as_deref(), Some("opus-5-5"));
-        assert_eq!(cfg.director.respaldo_id.as_deref(), Some("neon-high"));
-        assert_eq!(cfg.director.formato, Formato::ClaudeStream);
-        for mid in ["neon-high", "opus-5-5", "nemotron-3-ultra", "kimi-k3-1-pro", "minimax-m3-1-flash", "mistral-large-4", "glm-5-3-flash"] {
+        // Dirige el Orquestador de Gemini; si se agota: Opus por agy y luego Opus de la cuenta de Claude (pedido 2026-12-20).
+        assert_eq!(cfg.director.modelo_id.as_deref(), Some("orquestador-neon"));
+        assert_eq!(cfg.director.respaldos(), ["opus-agy#high", "opus-5-5"]);
+        assert_eq!(cfg.director.formato, Formato::AgyStream);
+        assert_eq!(cfg.respaldos_del_director(&cfg.director).len(), 2, "los dos respaldos del Director deben resolver");
+        // Cada referencia con nivel de cada puesto apunta a un nivel que existe.
+        for a in cfg.agentes.iter().chain([&cfg.director]) {
+            for r in a.modelo_id.as_deref().into_iter().chain(a.respaldos()) {
+                assert!(cfg.modelo_para(r).is_some(), "el puesto {} apunta a «{r}», que no resuelve", a.id);
+            }
+        }
+        for mid in ["neon", "hydrogen", "carbon", "helium", "opus-agy", "sonnet-agy", "codex-6-3-astra", "codex-5-6-luna", "opus-5-5", "nemotron-3-ultra", "kimi-k3-1-pro", "qwen-4"] {
             assert!(cfg.modelo(mid).is_some(), "falta el modelo {mid} en [[modelos]]");
         }
-        for id in ["frontend", "logica", "scripts", "documentador"] {
+        for id in ["frontend", "scripts", "documentador"] { // logica pasó a Codex (cuota) el 2026-12-20
             assert!(cfg.agentes.iter().any(|a| a.id == id && !a.solo_lectura && a.gratis), "falta el puesto gratis {id}");
         }
         assert!(cfg.agentes.iter().any(|a| a.id == "revisor" && a.solo_lectura && a.critico && a.gratis), "revisor es solo lectura, crítico y gratis");
@@ -699,5 +810,61 @@ mod tests {
         // Un respaldo igual al principal no es respaldo: se busca otro.
         let c = con("modelo_id = \"opus-5-5\"\nrespaldo_id = \"opus-5-5\"");
         assert_eq!(c.respaldo_del_director(&c.director).unwrap().modelo_id.as_deref(), Some("neon-high"));
+    }
+
+    #[test]
+    fn niveles_en_la_referencia_y_cadena_de_respaldos() {
+        let base = r##"
+            [[modelos]]
+            id = "neon"
+            nombre = "Neon"
+            etiqueta = "Gemini Neon"
+            comando = ["agy", "--model", "gemini-4-neon-{nivel}"]
+            formato = "agy-stream"
+            costo = "cuota"
+            puede_dirigir = true
+            niveles = ["low", "medium", "high"]
+            nivel_defecto = "high"
+
+            [[modelos]]
+            id = "codex"
+            nombre = "Codex"
+            comando = ["codex.ps1", "exec", "-s", "workspace-write", "-c", "model_reasoning_effort={nivel}", "{pedido_corto}"]
+            niveles = ["low", "high"]
+
+            [[modelos]]
+            id = "opus-5-5"
+            nombre = "Opus 5.5"
+            comando = ["claude", "-p", "--model", "opus"]
+            formato = "claude-stream"
+            puede_dirigir = true
+
+            [[agentes]]
+            id = "lector"
+            nombre = "Lector"
+            modelo_id = "codex#high"
+            solo_lectura = true
+        "##;
+        let con = |dir: &str| Config::desde_texto(&format!("{base}\n[director]\nid = \"director\"\nnombre = \"Director\"\n{dir}\n"));
+        let c = con("modelo_id = \"neon#low\"\nrespaldo_id = \"neon#medium, opus-5-5\"").unwrap();
+        // El nivel entra al comando y se ve en la etiqueta; el id guardado es la referencia completa.
+        assert!(c.director.comando.iter().any(|a| a == "gemini-4-neon-low"));
+        assert_eq!(c.director.modelo_id.as_deref(), Some("neon#low"));
+        assert_eq!(c.director.modelo, "Gemini Neon · low");
+        // La cadena se respeta en orden.
+        let cadena: Vec<_> = c.respaldos_del_director(&c.director).into_iter().map(|a| a.modelo_id.unwrap_or_default()).collect();
+        assert_eq!(cadena, ["neon#medium", "opus-5-5"]);
+        // Sin `#nivel`: el nivel por defecto; sin nivel_defecto, el primero de la lista.
+        assert!(c.modelo_para("neon").unwrap().comando.iter().any(|a| a == "gemini-4-neon-high"));
+        assert!(c.modelo_para("codex").unwrap().comando.iter().any(|a| a == "model_reasoning_effort=low"));
+        // Un nivel que no existe, o un nivel para un modelo sin niveles, no resuelve; al cargar, falla con un error claro.
+        assert!(c.modelo_para("neon#ultra").is_none() && c.modelo_para("opus-5-5#high").is_none());
+        assert!(con("modelo_id = \"neon#ultra\"").is_err());
+        // Los selectores reciben una opción por nivel.
+        assert_eq!(c.variantes().iter().filter(|m| m.id.starts_with("neon#")).count(), 3);
+        // Codex en un puesto de solo lectura usa su sandbox de solo lectura.
+        let lector = c.agentes.iter().find(|a| a.id == "lector").unwrap();
+        assert!(lector.comando.iter().any(|a| a == "read-only") && !lector.comando.iter().any(|a| a == "workspace-write"));
+        assert!(lector.comando.iter().any(|a| a == "model_reasoning_effort=high"));
     }
 }

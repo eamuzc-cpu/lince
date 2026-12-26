@@ -186,7 +186,7 @@ fn la_csp_de_movil_solo_deja_lo_propio_y_el_importmap_por_su_hash() {
     for malo in ["unsafe-inline", "unsafe-eval", "http:", "*"] {
         assert!(!csp.contains(malo), "la CSP no debe tener «{malo}»: {csp}");
     }
-    for debe in ["default-src 'none'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"] {
+    for debe in ["default-src 'none'", "style-src 'self'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'", "frame-src 'self'"] {
         assert!(csp.contains(debe), "falta «{debe}»: {csp}");
     }
     assert_ne!(csp, csp_movil("<script type=\"importmap\">{\"a\":1}</script>"), "otro importmap, otro hash");

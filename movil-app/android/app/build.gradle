@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "cl.lince.movil"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 10
-        versionName "2.3"
+        versionCode 11
+        versionName "2.4"
         // Nombre MagicDNS del PC para App Links (autoVerify): `-PdnsPc=pc.tu-red.ts.net` (lo pasa construir-apk.ps1).
         manifestPlaceholders = [dnsPc: (project.findProperty('dnsPc') ?: 'pc-sin-configurar.ts.net'), servidor: (project.findProperty('servidor') ?: '')]
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"

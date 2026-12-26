@@ -37,10 +37,7 @@ class ConexionActivity : AppCompatActivity() {
     @Volatile private var intento = 0
     private val prefs by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
     /** APK armado con `-Servidor`: ese Lince es siempre el destino (funciona con el PC apagado). Vacío: se elige un PC. */
-    private val servidor: String? by lazy {
-        runCatching { packageManager.getApplicationInfo(packageName, android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("lince.servidor") }
-            .getOrNull()?.takeIf { it.isNotBlank() }?.let { "https://$it" }
-    }
+    private val servidor: String? by lazy { servidorDe(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -69,6 +66,7 @@ class ConexionActivity : AppCompatActivity() {
         when {
             enlace != null -> leido(enlace)
             i.getBooleanExtra(VINCULAR, false) -> vincular("Este teléfono no está vinculado con tu PC.")
+            i.getBooleanExtra(AGREGAR, false) -> vincular("Escanea el QR del otro equipo: en su Lince, Configuración → App móvil → «Vincular dispositivo». El vínculo actual se guarda.")
             i.getBooleanExtra(AJUSTES, false) -> ajustes()
             else -> conectar()
         }
@@ -105,7 +103,8 @@ class ConexionActivity : AppCompatActivity() {
 
     /** Pone a la vista lo que hizo falta para llegar aquí y decide qué sigue. `emparejar` es el enlace de un QR ya aceptado. */
     private fun conectar(emparejar: String? = null) {
-        servidor?.let { s -> if (prefs.getString(URL_PC, null) != s) { Vinculo.borrar(this, prefs.getString(URL_PC, null)); prefs.edit().putString(URL_PC, s).apply() } }
+        // El servidor del APK es el destino de partida; después se puede vincular y cambiar a otros equipos (el PC).
+        if (prefs.getString(URL_PC, null) == null) servidor?.let { prefs.edit().putString(URL_PC, it).apply() }
         val origen = prefs.getString(URL_PC, null) ?: return bienvenida()
         if (!Tailscale.instalado(this)) {
             pantalla("Falta Tailscale", "Instálalo, inicia sesión con la misma cuenta que tu PC y vuelve.")
@@ -171,6 +170,7 @@ class ConexionActivity : AppCompatActivity() {
                 }
                 Vinculo.Estado.REVOCADO -> {
                     Vinculo.borrar(this, origen)
+                    Vinculo.quitar(this, origen)
                     vincular("Este teléfono ya no está vinculado (se quitó en el PC). Vuelve a vincularlo.")
                 }
                 Vinculo.Estado.SIN_RESPUESTA -> sinRespuesta(origen, null)
@@ -295,7 +295,6 @@ class ConexionActivity : AppCompatActivity() {
     private fun leido(texto: String) {
         val url = Enlace.pegado(texto, prefs.getString(URL_PC, null)) ?: return aviso("Ese QR o enlace no es de Lince.")
         val origen = Enlace.origen(url) ?: return aviso("Ese QR o enlace no es de Lince.")
-        if (servidor != null && origen != servidor) return aviso("Esta app se conecta solo al servidor (${servidor?.removePrefix("https://")}). Escanea el QR que genera el servidor, no el del PC.")
         if (origen == servidor) { prefs.edit().putString(URL_PC, origen).apply(); return conectar(url) } // el servidor ya viene en la app: no hay nada que confirmar
         AlertDialog.Builder(this)
             .setTitle("Vincular con este PC")
@@ -339,6 +338,13 @@ class ConexionActivity : AppCompatActivity() {
         const val EMPAREJAR = "emparejar"
         /** Pedir vincular de nuevo (lo llama la página «sin vincular» dentro de la app). */
         const val VINCULAR = "vincular"
+        /** Vincular otro equipo sin olvidar el actual (lo pide la página, en Sesiones → Equipos). */
+        const val AGREGAR = "agregar"
+
+        /** El Lince del servidor con el que se armó el APK (`-Servidor`), o null. */
+        fun servidorDe(c: Context): String? = runCatching {
+            c.packageManager.getApplicationInfo(c.packageName, android.content.pm.PackageManager.GET_META_DATA).metaData?.getString("lince.servidor")
+        }.getOrNull()?.let { Enlace.origen(it) }
         /** Atajo del lanzador (res/xml/shortcuts.xml). Solo estas tres pestañas; la página vuelve a validarlo. */
         const val ATAJO = "atajo"
         val ATAJOS = setOf("orden", "codigo", "agentes")

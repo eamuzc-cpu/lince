@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.CapConfig
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
@@ -140,6 +141,40 @@ class LincePlugin : Plugin() {
             }
             call.resolve(r)
         }.start()
+    }
+
+    /** Equipos vinculados (PC, servidor…) para cambiar de uno a otro desde Sesiones. */
+    @PluginMethod
+    fun equipos(call: PluginCall) {
+        if (!deConfianza(call)) return
+        val actual = prefs().getString(ConexionActivity.URL_PC, null)?.let { Enlace.origen(it) }
+        val srv = ConexionActivity.servidorDe(context)
+        val lista = JSArray()
+        Vinculo.equipos(context).forEach { o ->
+            lista.put(JSObject().put("origen", o).put("nombre", Equipos.nombre(o, srv)).put("servidor", o == srv).put("activo", o == actual))
+        }
+        call.resolve(JSObject().put("equipos", lista))
+    }
+
+    /** Pasa a otro equipo ya vinculado: la app se reabre por la pantalla de conexión (Tailscale, ping y vínculo). */
+    @PluginMethod
+    fun cambiarEquipo(call: PluginCall) {
+        if (!deConfianza(call)) return
+        val o = call.getString("origen")?.let { Enlace.origen(it) }
+        if (o == null || !Vinculo.cambiar(context, o)) return call.reject("Ese equipo no está vinculado en este teléfono.")
+        AvisosService.detener(context) // los avisos siguen al equipo activo: se rearman al abrir (onResume)
+        call.resolve()
+        MainActivity.reabriendo = true
+        activity.startActivity(Intent(activity, ConexionActivity::class.java))
+        activity.finish()
+    }
+
+    /** Vincular otro equipo (escanear su QR) sin olvidar el actual. */
+    @PluginMethod
+    fun agregarEquipo(call: PluginCall) {
+        if (!deConfianza(call)) return
+        activity.startActivity(Intent(activity, ConexionActivity::class.java).putExtra(ConexionActivity.AGREGAR, true))
+        call.resolve()
     }
 
     /** ¿Android deja a la app fuera de la optimización de batería? Sin eso, los avisos con la pantalla apagada pueden llegar tarde. */

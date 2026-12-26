@@ -3,6 +3,8 @@
 // escribes se copia a cada rato en el teléfono (borrador), así que cerrar la app o quedarse sin red no pierde texto.
 
 export const nombreDe = r => r.split('/').pop();
+/** Lo que se mira en el visor (página, imagen o video) en vez de abrirse en el editor. */
+export const VISIBLE = /\.(html?|xhtml|svg|png|jpe?g|gif|webp|avif|mp4|webm)$/i;
 const extension = r => nombreDe(r).toLowerCase().split('.').slice(1).pop() ?? '';
 const LENGUAJES = {js: 'js', mjs: 'js', cjs: 'js', jsx: 'jsx', ts: 'ts', tsx: 'tsx', py: 'py', rs: 'rs', html: 'html', htm: 'html', vue: 'html', svelte: 'html', css: 'css', scss: 'css', json: 'json', webmanifest: 'json', md: 'md', mdx: 'md', markdown: 'md'};
 export const lenguajeDe = r => LENGUAJES[extension(r)] ?? '';
@@ -78,13 +80,13 @@ export function crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion,
       const r = rama(archivos, dir);
       lista.replaceChildren(
         dir ? fila('‹ ' + dir, 'Volver a la carpeta anterior', () => irA(dir.split('/').slice(0, -1).join('/')), 'sube') : '',
-        ...r.carpetas.map(c => fila(c + '/', '', () => irA(dir ? `${dir}/${c}` : c), 'carpeta')), ...r.archivos.map(a => fila(nombreDe(a), '', () => abrir(a))),
+        ...r.carpetas.map(c => fila(c + '/', '', () => irA(dir ? `${dir}/${c}` : c), 'carpeta')), ...r.archivos.map(a => fila(nombreDe(a), '', () => abrirOVer(a), VISIBLE.test(a) ? 'ver' : '')),
         archivos.length ? '' : vacio('Esta carpeta no tiene archivos que se puedan abrir.'));
       return;
     }
     if (modo === 'nombre') {
       const l = porNombre(archivos, q);
-      lista.replaceChildren(...(l.length ? l.map(r => fila(nombreDe(r), r, () => abrir(r))) : [vacio('Ningún archivo con ese nombre.')]));
+      lista.replaceChildren(...(l.length ? l.map(r => fila(nombreDe(r), r, () => abrirOVer(r), VISIBLE.test(r) ? 'ver' : '')) : [vacio('Ningún archivo con ese nombre.')]));
       return;
     }
     if (q.length < 2) { lista.replaceChildren(vacio('Escribe al menos 2 letras.')); return; }
@@ -180,11 +182,11 @@ export function crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion,
     const s = sucio();
     titulo.textContent = (s ? '● ' : '') + nombreDe(doc.ruta); sub.textContent = doc.ruta;
     bGuardar.hidden = !escribible(); bGuardar.classList.toggle('pri', s); bGuardar.disabled = !!guardando;
-    bCambios.setAttribute('aria-pressed', String(doc.compara === 'commit')); bCambios.hidden = doc.compara === 'conflicto';
+    bCambios.setAttribute('aria-pressed', String(doc.compara === 'commit' || doc.compara === 'orden')); bCambios.hidden = doc.compara === 'conflicto';
     teclas.classList.toggle('solo-lee', !escribible());
     const t = doc.compara === 'conflicto' ? 'Este archivo cambió en el PC. En rojo, lo que hay allá; en verde, lo tuyo. Elige en cada cambio y guarda.'
       : doc.motivo ? `Solo lectura: ${doc.motivo}.` : !doc.editar ? 'Solo lectura. Para editar, en el PC abre Configuración → App móvil y enciende «Editar código desde este teléfono».'
-      : doc.nuevoEnPc ? 'Cambió en el PC mientras escribías: al guardar verás la diferencia.' : doc.compara === 'commit' ? 'Comparado con el último commit.' : '';
+      : doc.nuevoEnPc ? 'Cambió en el PC mientras escribías: al guardar verás la diferencia.' : doc.compara === 'commit' ? 'Comparado con el último commit.' : doc.compara === 'orden' ? 'En verde, lo nuevo desde esa orden; en rojo, lo que había antes.' : '';
     aviso.textContent = t; aviso.hidden = !t; aviso.dataset.e = doc.compara === 'conflicto' || doc.nuevoEnPc ? 'ojo' : '';
   }
 
@@ -232,7 +234,7 @@ export function crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion,
     if (queda) toast('Sin guardar en el PC: quedó como borrador en el teléfono.');
     pintarBorradores();
   }
-  addEventListener('popstate', cerrar);
+  addEventListener('popstate', () => { if (visto) cerrarVisor(); else cerrar(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) anotarBorrador(); });
 
   /** Devuelve si el PC quedó con lo que se ve. */
@@ -267,14 +269,15 @@ export function crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion,
     pintarCab();
   }
   const conflicto = () => contra(doc.disco, 'conflicto');
-  async function comparar() {
-    const d = doc; if (d.compara) { limpiar(); return; }
+  /** Sin `orden`: contra el último commit. Con `orden` ({id, ck}): contra cómo estaba antes de esa orden del chat. */
+  async function comparar(orden = null) {
+    const d = doc; if (d.compara) { limpiar(); if (orden === null) return; }
     try {
-      const r = await api(`/api/movil/codigo/${d.sesion}/anterior?ruta=${encodeURIComponent(d.ruta)}`);
+      const r = await api(`/api/movil/codigo/${d.sesion}/anterior?ruta=${encodeURIComponent(d.ruta)}${orden === null ? '' : `&orden=${orden.id}${orden.ck ? `&ck=${orden.ck}` : ''}`}`);
       if (!r.ok) { toast(await r.text()); return; }
       const antes = normal((await r.json()).texto); if (doc !== d) return;
-      if (antes === texto()) { toast('Igual que en el último commit.'); return; }
-      contra(antes, 'commit');
+      if (antes === texto()) { toast(orden === null ? 'Igual que en el último commit.' : 'Hoy está igual que antes de esa orden.'); return; }
+      contra(antes, orden === null ? 'commit' : 'orden');
     } catch { toast('No se pudo comparar: tu PC no responde.'); }
   }
 
@@ -322,5 +325,61 @@ export function crearCodigo({h, api, toast, kv, vibrar, hoja, abrirHoja, sesion,
     } catch { /* sin PC: se sigue escribiendo en el borrador */ }
   }, 4000);
 
-  return {cargar, abrir, get vista() { return vista; }, get doc() { return doc; }, get borradores() { return borradores; }};
+  /* ---------- visor: la página como va quedando, en un iframe aislado (origen opaco; ver `src/vista_movil.rs`) ---------- */
+  const marco = h('iframe', {class: 'vis-marco', sandbox: 'allow-scripts allow-forms allow-modals', referrerpolicy: 'no-referrer', title: 'Vista de la página'});
+  const visTit = h('b', {}), visSub = h('small', {});
+  const bAncho = h('button', {class: 'btn peq', type: 'button', text: 'PC', 'aria-pressed': 'false', 'aria-label': 'Ver como en un computador (1280 px)', title: 'Ver como en un computador (1280 px)', onclick: () => { escritorio = !escritorio; medir(); }});
+  const bCodigo = h('button', {class: 'btn peq', type: 'button', text: '</>', 'aria-label': 'Ver el código', onclick: () => { const v = visto; window.history.back(); setTimeout(() => abrir(v.ruta, 0, v.id), 60); }});
+  const caja = h('div', {class: 'vis-caja'}, marco);
+  const visor = h('section', {class: 'editor visor', 'aria-label': 'Visor de la página', hidden: ''},
+    h('header', {class: 'ed-cab'}, h('button', {class: 'ed-atras', type: 'button', 'aria-label': 'Cerrar el visor', text: '‹', onclick: () => window.history.back()}),
+      h('div', {class: 'ed-nom'}, visTit, visSub), bAncho, h('button', {class: 'btn peq', type: 'button', text: '↻', 'aria-label': 'Recargar', onclick: () => cargarVisor()}), bCodigo), caja);
+  document.body.append(visor);
+  let visto = null, escritorio = false;
+  /** En «Escritorio» la página se dibuja a 1280 px y se encoge al ancho del teléfono. */
+  function medir() {
+    bAncho.setAttribute('aria-pressed', String(escritorio));
+    const w = caja.clientWidth || 1, k = w / 1280;
+    marco.style.width = escritorio ? '1280px' : '100%';
+    marco.style.height = escritorio ? `${caja.clientHeight / k}px` : '100%';
+    marco.style.transform = escritorio ? `scale(${k})` : '';
+  }
+  addEventListener('resize', () => { if (visto) medir(); });
+  /** Pide un permiso nuevo (vencen en una hora) y carga la página. */
+  async function cargarVisor() {
+    const v = visto; if (!v) return;
+    try {
+      const r = await api(`/api/movil/vista/${v.id}`, 'POST', {ruta: v.ruta});
+      if (!r.ok) { toast((await r.text()) || 'No se pudo abrir el visor.'); return false; }
+      const d = await r.json(); if (visto !== v) return false;
+      v.tipo = d.tipo; marco.src = d.url;
+      return true;
+    } catch { toast('No se pudo llegar al equipo.'); return false; }
+  }
+  async function ver(ruta, id = sesion()) {
+    const v = {id, ruta, tipo: '', version: null};
+    visto = v; visTit.textContent = nombreDe(ruta); visSub.textContent = ruta;
+    if (!(await cargarVisor())) { if (visto === v) visto = null; return; }
+    bCodigo.hidden = v.tipo !== 'html';
+    visor.hidden = false; document.body.classList.add('con-editor');
+    window.history.pushState({visor: true}, ''); medir();
+  }
+  function cerrarVisor() { visto = null; marco.src = 'about:blank'; visor.hidden = true; if (!doc) document.body.classList.remove('con-editor'); }
+  function abrirOVer(ruta) { if (VISIBLE.test(ruta)) ver(ruta); else abrir(ruta); }
+  // En vivo: si un agente cambia el HTML abierto, se recarga solo.
+  setInterval(async () => {
+    const v = visto; if (!v || v.tipo !== 'html' || document.hidden || !pcVivo()) return;
+    try {
+      const r = await api(`${base(v.id)}/archivo?ruta=${encodeURIComponent(v.ruta)}${v.version ? `&version=${v.version}` : ''}`);
+      if (r.status !== 200) return;
+      const n = await r.json(); if (visto !== v) return;
+      if (v.version && n.version !== v.version) cargarVisor();
+      v.version = n.version;
+    } catch { /* sin equipo: queda lo último */ }
+  }, 3000);
+
+  /** Desde el chat: abre el archivo con lo que cambió la orden ({id, ck}) resaltado. */
+  async function cambiosDe(ruta, orden, id = sesion()) { await abrir(ruta, 0, id); if (doc?.ruta === ruta && doc.sesion === id) await comparar(orden); }
+
+  return {cargar, abrir, ver, cambiosDe, get vista() { return vista; }, get doc() { return doc; }, get visto() { return visto; }, get borradores() { return borradores; }};
 }

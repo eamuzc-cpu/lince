@@ -25,6 +25,7 @@ object Vinculo {
 
     private const val ALIAS = "lince_token"
     internal const val CLAVE = "token_cifrado"
+    internal const val RANURA = Equipos.RANURA
 
     private fun clave(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -41,22 +42,47 @@ object Vinculo {
 
     private fun prefs(c: Context) = c.getSharedPreferences(ConexionActivity.PREFS, Context.MODE_PRIVATE)
 
-    /** Guarda el token cifrado. Si el Keystore falla no se guarda nada: queda la cookie del WebView. */
-    fun guardar(c: Context, token: String) {
-        try {
-            val cif = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, clave()) }
-            val dato = cif.iv + cif.doFinal(token.toByteArray())
-            prefs(c).edit().putString(CLAVE, Base64.encodeToString(dato, Base64.NO_WRAP)).apply()
-        } catch (_: Exception) {
-        }
+    private fun cifrar(token: String): String? = try {
+        val cif = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, clave()) }
+        Base64.encodeToString(cif.iv + cif.doFinal(token.toByteArray()), Base64.NO_WRAP)
+    } catch (_: Exception) {
+        null
     }
 
-    fun leer(c: Context): String? = try {
-        val dato = Base64.decode(prefs(c).getString(CLAVE, null) ?: return null, Base64.NO_WRAP)
+    private fun descifrar(texto: String?): String? = try {
+        val dato = Base64.decode(texto ?: return null, Base64.NO_WRAP)
         val cif = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, clave(), GCMParameterSpec(128, dato, 0, 12)) }
         String(cif.doFinal(dato, 12, dato.size - 12))
     } catch (_: Exception) {
         null
+    }
+
+    /**
+     * Guarda el token cifrado del equipo activo y una copia en la ranura de ese equipo (PC, servidor…), para volver a él
+     * sin escanear otra vez. Si el Keystore falla no se guarda nada: queda la cookie del WebView.
+     */
+    fun guardar(c: Context, token: String) {
+        val cif = cifrar(token) ?: return
+        val e = prefs(c).edit().putString(CLAVE, cif)
+        prefs(c).getString(ConexionActivity.URL_PC, null)?.let { Enlace.origen(it) }?.let { e.putString(RANURA + it, cif) }
+        e.apply()
+    }
+
+    fun leer(c: Context): String? = descifrar(prefs(c).getString(CLAVE, null))
+
+    /** Los equipos con vínculo guardado, como origen `https://…ts.net`. */
+    fun equipos(c: Context): List<String> = Equipos.de(prefs(c).all.keys)
+
+    /** Pasa a otro equipo ya vinculado: su token vuelve a ser el activo. `false` si no hay vínculo guardado para él. */
+    fun cambiar(c: Context, origen: String): Boolean {
+        val cif = prefs(c).getString(RANURA + origen, null)?.takeIf { descifrar(it) != null } ?: return false
+        prefs(c).edit().putString(ConexionActivity.URL_PC, origen).putString(CLAVE, cif).remove(Avisos.PREF_CURSOR).apply()
+        return true
+    }
+
+    /** Ese equipo quitó el vínculo (o se desvinculó aquí): se borra su ranura. */
+    fun quitar(c: Context, origen: String?) {
+        if (origen != null) prefs(c).edit().remove(RANURA + (Enlace.origen(origen) ?: origen)).apply()
     }
 
     /** Olvida el vínculo: el token guardado y la cookie del WebView (para que el servidor ya no lo vea). */
@@ -75,6 +101,7 @@ object Vinculo {
     fun olvidar(c: Context) {
         val p = prefs(c)
         val origen = p.getString(ConexionActivity.URL_PC, null)
+        quitar(c, origen) // solo este equipo: los demás vínculos siguen
         val e = p.edit()
         Olvido.CLAVES.forEach { e.remove(it) }
         e.putBoolean(Avisos.PREF_ACTIVO, false).apply()

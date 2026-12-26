@@ -11,12 +11,15 @@
   <img src="https://img.shields.io/badge/Three.js-3D-111111" alt="Three.js">
   <img src="https://img.shields.io/badge/Windows-10_%7C_11-0078d4" alt="Windows 10 y 11">
   <img src="https://img.shields.io/badge/licencia-MIT-2ea44f" alt="Licencia MIT">
+  <img src="https://img.shields.io/badge/versi%C3%B3n-2.2.0-e59a38" alt="Versión 2.2.0">
   <a href="#es-local"><img src="https://img.shields.io/badge/Lince_en_tu_PC-modelos_en_la_nube-6f42c1" alt="Lince corre en tu PC, sin telemetría; los modelos son de la nube de cada proveedor"></a>
 </p>
 
 https://github.com/user-attachments/assets/ec5df775-6a16-4508-b7e5-9172fc9de2ae
 
-<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.0</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Video en alta calidad (1 min)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
+<p align="center"><a href="CHANGELOG.md"><strong>✨ Novedades de la 2.2</strong></a> · <a href="docs/media/lince-promo.mp4">▶ Video en alta calidad (1 min)</a> · <a href="docs/media/manual-lince.pdf">📘 Manual de usuario (PDF)</a></p>
+
+> **Antes de usar Lince, instala primero al menos una de estas herramientas:** Claude Code (`claude`), Codex (`codex`) o Gemini (`agy`). Sin una de ellas, Lince no tiene con qué trabajar. Detalles en [Instalación](#instalación).
 
 <!-- El reproductor de arriba es docs/media/lince-promo.mp4 comprimido a menos de 10 MB y subido con el editor web de GitHub. -->
 
@@ -208,6 +211,7 @@ De fábrica viene el equipo con Claude. Los demás motores están comentados en 
 | Motor | Cómo se conecta | De fábrica |
 |---|---|---|
 | Claude (Claude Code) | CLI `claude` | Sí: Director, Implementador y Explorador |
+| Codex | CLI `codex` (`npm install -g @openai/codex`) | En el catálogo (Codex 6.3 Astra), sin asignar a ningún puesto |
 | Gemini | CLI `agy` | No (ejemplo comentado) |
 | API de NVIDIA | Script incluido (`agentes/agente-nvidia.ps1`) | No (ejemplo comentado) |
 | DeepSeek y otros | CLI `opencode` | No (ejemplo comentado) |
@@ -215,7 +219,14 @@ De fábrica viene el equipo con Claude. Los demás motores están comentados en 
 
 ## Instalación
 
-**Requisitos:** Windows 10 u 11, WebView2 (si falta, el instalador te da el enlace oficial) y la CLI `claude` para el equipo de fábrica.
+**Requisitos:** Windows 10 u 11 y WebView2 (si falta, el instalador te da el enlace oficial).
+
+> **Antes de empezar:** para usar Lince necesitas instalar primero al menos una de estas herramientas, con las que trabajan los agentes:
+> - **Claude Code** (comando `claude`)
+> - **Codex** (comando `codex`)
+> - **Gemini** (comando `agy`)
+>
+> Instala una, abre tu terminal para que el PATH se actualice y después abre Lince.
 
 **Con el instalador:** descarga `lince-setup.exe` de la sección **Releases** del repositorio y ejecútalo. Se instala para tu usuario, sin permisos de administrador. Tus datos van en
 `%LOCALAPPDATA%\Lince` y al desinstalar **se conservan** (el desinstalador pregunta aparte si quieres borrarlos).

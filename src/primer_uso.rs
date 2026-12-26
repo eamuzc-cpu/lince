@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 const EJEMPLO: &str = include_str!("../lince.ejemplo.toml");
 const AISLADO: &str = include_str!("../claude-aislado.ejemplo.json");
 const SCRIPT_NVIDIA: &str = include_str!("../agentes/agente-nvidia.ps1");
+const SCRIPT_CODEX: &str = include_str!("../agentes/agente-codex.ps1");
 
 /// La carpeta de Lince (`orq`): carpeta actual con `lince.toml` → repo del exe → carpeta de datos del usuario.
 pub fn carpeta_base(actual: &Path, exe: &Path, datos: &Path) -> PathBuf {
@@ -39,7 +40,7 @@ pub fn sembrar(orq: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(orq.join("memoria"))?;
     std::fs::create_dir_all(orq.join("agentes"))?;
     let nuevo = !orq.join("lince.toml").exists();
-    for (ruta, texto) in [("lince.toml", EJEMPLO), ("claude-aislado.json", AISLADO), ("agentes/agente-nvidia.ps1", SCRIPT_NVIDIA)] {
+    for (ruta, texto) in [("lince.toml", EJEMPLO), ("claude-aislado.json", AISLADO), ("agentes/agente-nvidia.ps1", SCRIPT_NVIDIA), ("agentes/agente-codex.ps1", SCRIPT_CODEX)] {
         let destino = orq.join(ruta);
         if !destino.exists() {
             std::fs::write(destino, texto)?;
@@ -102,14 +103,21 @@ mod tests {
     }
 
     #[test]
+    fn el_ejemplo_trae_codex_con_el_script_de_la_carpeta() {
+        let cfg = crate::config::Config::desde_texto(EJEMPLO).unwrap();
+        let m = cfg.modelos.iter().find(|m| m.id == "codex-6-3-astra").expect("codex en el ejemplo");
+        assert!(m.comando.iter().any(|a| a == "{orq}/agentes/agente-codex.ps1"), "{:?}", m.comando);
+    }
+
+    #[test]
     fn sembrar_escribe_una_vez_y_no_pisa_lo_del_usuario() {
         let d = temporal("sembrar");
         sembrar(&d).unwrap();
-        assert!(marca(&d).exists() && d.join("agentes").join("agente-nvidia.ps1").exists());
+        assert!(marca(&d).exists() && d.join("agentes").join("agente-nvidia.ps1").exists() && d.join("agentes").join("agente-codex.ps1").exists());
         let cfg = crate::config::Config::desde_texto(&std::fs::read_to_string(d.join("lince.toml")).unwrap()).unwrap();
         assert_eq!(cfg.director.modelo_id.as_deref(), Some("claude-opus"));
         assert_eq!(cfg.agentes.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["explorador", "implementador"]);
-        assert!(cfg.proyecto.carpeta.is_none() && cfg.modelos.iter().all(|m| m.formato == crate::config::Formato::ClaudeStream), "solo Claude, sin bóveda");
+        assert!(cfg.proyecto.carpeta.is_none() && cfg.modelos.iter().all(|m| m.formato == crate::config::Formato::ClaudeStream || m.id == "codex-6-3-astra"), "Claude y Codex, sin bóveda");
         std::fs::write(d.join("lince.toml"), "mio").unwrap();
         std::fs::remove_file(marca(&d)).unwrap();
         sembrar(&d).unwrap();

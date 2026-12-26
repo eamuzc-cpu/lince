@@ -84,6 +84,8 @@ mod importados;
 mod importar;
 mod tailscale;
 mod tunel;
+mod vista_movil;
+mod migrar;
 mod terminal;
 mod tocados;
 mod tomlcfg;
@@ -521,6 +523,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/duelo.js", get(api::duelo_js))
         .route("/agentes.js", get(api::agentes_js))
         .route("/hijos.js", get(api::hijos_js))
+        .route("/actividad.js", get(api::actividad_js))
         .route("/sesiones3d.js", get(api::sesiones3d_js))
         .route("/monitor.js", get(api::monitor_js))
         .route("/hub.js", get(api::hub_js))
@@ -530,6 +533,7 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/motas3d.js", get(api::motas3d_js))
         .route("/asteroides.js", get(api::asteroides_js))
         .route("/sonda.js", get(api::sonda_js))
+        .route("/planetas3d.js", get(api::planetas3d_js))
         .route("/visuales.js", get(api::visuales_js))
         .route("/sistema-solar.js", get(api::sistema_solar_js))
         .route("/lanzamiento.js", get(api::lanzamiento_js))
@@ -543,6 +547,9 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/sistemas", get(sistemas_run::listar).post(sistemas_run::crear))
         .route("/api/sistemas/apagar", post(sistemas_run::parar_todos))
         .route("/api/servidor-remoto/abrir", post(tunel::abrir))
+        .route("/api/servidor-remoto/sesiones", get(tunel::sesiones))
+        .route("/api/servidor-remoto/traer", post(migrar::traer))
+        .route("/api/servidor-remoto/llevar", post(migrar::llevar))
         .route("/api/sistemas/{id}", delete(sistemas_run::borrar).put(sistemas_run::editar_http))
         .route("/api/sistemas/importar", post(sistemas_run::importar))
         .route("/api/importables", get(sistemas_run::importables))
@@ -561,6 +568,8 @@ async fn preparar(orq: PathBuf, ruta: PathBuf, sin_ventana: bool) -> Result<Opti
         .route("/api/eventos", get(api::eventos))
         .route("/movil", get(apimovil::pagina))
         .route("/movil/ping", get(apimovil::ping))
+        .route("/movil/vista/{permiso}/{*ruta}", get(vista_movil::servir))
+        .route("/api/movil/vista/{id}", post(vista_movil::pedir))
         .route("/movil/{archivo}", get(apimovil::archivo))
         .route("/movil/manifest.webmanifest", get(apimovil::manifest))
         .route("/movil/icono-192.png", get(apimovil::icono_192))

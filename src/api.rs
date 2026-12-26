@@ -74,6 +74,9 @@ pub async fn sistema_solar_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/sistema-solar.js"))
 }
 
+pub async fn planetas3d_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/planetas3d.js"))
+}
 pub async fn sonda_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/sonda.js"))
 }
@@ -89,6 +92,10 @@ pub async fn asteroides_js() -> Response {
 
 pub async fn visuales_js() -> Response {
     estatico(TIPO_JS, include_str!("../ui/visuales.js"))
+}
+
+pub async fn actividad_js() -> Response {
+    estatico(TIPO_JS, include_str!("../ui/actividad.js"))
 }
 
 pub async fn hijos_js() -> Response {
@@ -216,13 +223,15 @@ pub async fn agentes(State(est): State<Compartido>) -> Json<Value> {
     let cfg = est.config_fresca();
     let todos: Vec<_> = std::iter::once(&cfg.director).chain(&cfg.agentes).map(|a| a.vista()).collect();
     // Por qué un modelo no se puede usar ahora (sin cuota o sin llave), con el mismo cálculo que usa el Director.
-    let como_puesto: Vec<_> = cfg.modelos.iter().map(|m| {
+    // Cada nivel va como una opción propia (`neon#high`), así todos los selectores los ofrecen sin saber de niveles.
+    let variantes = cfg.variantes();
+    let como_puesto: Vec<_> = variantes.iter().map(|m| {
         let mut a = config::AgenteCfg { id: m.id.clone(), nombre: m.nombre.clone(), ..Default::default() };
         a.aplicar_modelo(m, false);
         a
     }).collect();
     let sin_cuota = crate::saldos::agentes_sin_cuota(&est, &como_puesto);
-    let modelos: Vec<_> = cfg.modelos.iter().map(|m| {
+    let modelos: Vec<_> = variantes.iter().map(|m| {
         let mut v = json!(m.vista());
         v["sin_cuota"] = json!(sin_cuota.get(&m.id));
         v

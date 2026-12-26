@@ -297,3 +297,27 @@ fn tocados_json_se_guarda_y_cargar_lo_lee() {
     assert_eq!(en_memoria.len(), 2);
     assert_eq!(cargar(&guardado), en_memoria, "lo guardado es exactamente lo que hay en memoria");
 }
+
+#[test]
+fn copiar_antes_guarda_lo_leido_y_no_lo_pisa() {
+    let (_t, ses, proyecto) = sesion("antes");
+    let (a, nuevo, clave) = (proyecto.join("a.rs"), proyecto.join("nuevo.rs"), proyecto.join(".env"));
+    std::fs::write(&a, "uno").unwrap();
+    std::fs::write(&clave, "X=1").unwrap();
+    let mut leidos = HashMap::new();
+    let mut usar = |n, nombre, p: &Path| copiar_antes(&ses, n, &mut leidos, nombre, &p.to_string_lossy());
+
+    usar(1, "Read", &a);
+    std::fs::write(&a, "dos").unwrap(); // la edición llegó al disco antes que su aviso
+    usar(1, "Edit", &a);
+    std::fs::write(&a, "tres").unwrap();
+    usar(1, "Edit", &a);
+    usar(1, "Write", &nuevo);
+    usar(1, "Edit", &clave);
+    usar(2, "Edit", &a);
+
+    assert_eq!(antes_de(&ses, 1, "a.rs").as_deref(), Some("uno"));
+    assert_eq!(antes_de(&ses, 2, "a.rs").as_deref(), Some("tres"), "cada orden con lo suyo");
+    assert_eq!(antes_de(&ses, 1, "nuevo.rs").as_deref(), Some(""), "no existía");
+    assert_eq!(antes_de(&ses, 1, ".env"), None, "las claves no se copian");
+}

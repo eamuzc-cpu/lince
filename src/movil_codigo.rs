@@ -121,6 +121,10 @@ pub struct ArchivoQ {
     ruta: String,
     /// La versión que ya tiene el teléfono: si es la misma, 204 sin cuerpo.
     version: Option<String>,
+    /// `anterior`: el archivo antes de esta orden en vez del último commit (la copia que se guardó al editar).
+    orden: Option<u64>,
+    /// El checkpoint de esa orden, si la carpeta usa Git. Lleva su propia numeración.
+    ck: Option<u64>,
 }
 
 pub async fn listar(State(est): State<Compartido>, Ruta(id): Ruta<String>, remoto: Option<Extension<ClienteRemoto>>) -> Result<Response, Fallo> {
@@ -164,12 +168,22 @@ pub async fn leer(State(est): State<Compartido>, Ruta(id): Ruta<String>, Query(q
     Ok(Json(json!({"texto": l.texto, "version": l.version, "motivo": l.motivo})).into_response())
 }
 
-/// El archivo como estaba en el último commit.
+/// El archivo como estaba en el último commit, o antes de la orden `orden` (para ver lo que cambió desde el chat).
 pub async fn anterior(State(est): State<Compartido>, Ruta(id): Ruta<String>, Query(q): Query<ArchivoQ>) -> Result<Response, Fallo> {
     let s = sesion(&est, &id)?;
     let real = ubicar(&s.carpeta, &est.orq, &q.ruta)?;
     let rel = ide::relativa(&fs::normalizar(&s.carpeta).unwrap_or_default(), &real.to_string_lossy()).ok_or((StatusCode::FORBIDDEN, "archivo fuera de la sesión".to_string()))?;
-    let texto = ide::contenido_en(&s.carpeta, "HEAD", &rel).await.map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let texto = match q.orden {
+        None => ide::contenido_en(&s.carpeta, "HEAD", &rel).await.map_err(|e| (StatusCode::BAD_REQUEST, e))?,
+        Some(n) => {
+            let git = match q.ck {
+                Some(ck) => ide::contenido_en(&s.carpeta, &crate::checkpoint::refs_de(&s.id, ck).0, &rel).await.ok(),
+                None => None,
+            };
+            git.or_else(|| crate::tocados::antes_de(&s, n, &rel))
+                .ok_or((StatusCode::NOT_FOUND, "De esa orden no quedó copia de cómo estaba antes: ves el archivo como está hoy.".to_string()))?
+        }
+    };
     Ok(Json(json!({"texto": texto})).into_response())
 }
 

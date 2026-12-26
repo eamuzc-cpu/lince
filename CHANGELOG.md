@@ -1,5 +1,26 @@
 # Novedades
 
+## 2.2.0 · 26 de diciembre de 2026
+
+### Instalación
+
+- **El `.exe` ya no pide el runtime de Visual C++** (`VCRUNTIME140.dll`). Antes, en un PC sin ese runtime, Lince no abría. Ahora el runtime va dentro del programa.
+- **Antes de empezar:** instala al menos una herramienta de agentes: Claude Code (`claude`), Codex (`codex`) o Gemini (`agy`). Está en el README.
+- **Codex 6.3 Astra en el catálogo de fábrica.** Para usarlo, instala la CLI con `npm install -g @openai/codex`. Lince lo llama con `agentes/agente-codex.ps1`, que encuentra el `codex.ps1` de npm sin rutas fijas.
+
+### Teléfono y servidor
+
+- **Visor de páginas en el teléfono**, aislado y con permiso, y botón ⇄ para mover un proyecto entre el PC y el servidor.
+- **Chat móvil con archivos en vivo:** acceso directo a los archivos que tocó cada orden, con sus cambios resaltados. Las carpetas sin Git también tienen copia del antes.
+- **Sesiones del servidor en Sistemas** y cambio de equipo en la misma ventana. El móvil pasa a 5 pestañas y el Hub es un botón.
+
+### Escena y agentes
+
+- **Pieles de planeta para los orbes:** cada agente puede verse como un mundo propio según su oficio. Se activa en Configuración › Apariencia › «Aspecto de los orbes».
+- **Cuadro «Actividad» en el chat:** qué hace ahora cada sistema hijo, con su plan y su bitácora.
+- **Visor:** botones compactos y etiquetas 3D aisladas en su propio mapa.
+- **Cron** sin zona horaria propia.
+
 ## 2.1.0 · 14 de diciembre de 2026
 
 ### Lince en tu servidor

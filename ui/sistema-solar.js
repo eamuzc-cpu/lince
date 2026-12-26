@@ -2,7 +2,8 @@
    así tienen la misma calidad. Lo global de la escena (fondo, rejilla, mira, motas, luces) lo pone quien llama. */
 
 /**
- * @param ctx  {THREE, CSS2DObject, camera, h, M, halo(color, escala, op), aroTex, mota(x,y,z,vx,vy,vz,color,vida), reducir(), D_REF}
+ * @param ctx  {THREE, CSS2DObject, camera, h, M, halo(color, escala, op), aroTex, mota(x,y,z,vx,vy,vz,color,vida), reducir(), D_REF,
+ *              pieles?() → el módulo de planetas3d.js si el aspecto «planetas» está activo, o null; cerebros?() → [{nombre, color}]}
  * @param opc  {padre, centro, id, color, agentes: [{id, color, critico}], etiqueta(a, esDir) → button, radios: {r0, paso, rc, pc, planeta}}
  */
 import {crearSondas} from '/sonda.js';
@@ -128,8 +129,9 @@ export function crearSistemaSolar(ctx, opc) {
     orbita.add(mesh);
     const hl = halo(color, radio * 5, .15); mesh.add(hl);
     // Logo del agente (p. ej. Hermes): una silueta oscura y translúcida sobre el orbe, como una sombra.
+    let sombra = null;
     if (a.logo) {
-      const sombra = new THREE.Sprite(new THREE.SpriteMaterial({map: a.logo, color: 0x07090a, transparent: true, opacity: .62, depthTest: false, depthWrite: false}));
+      sombra = new THREE.Sprite(new THREE.SpriteMaterial({map: a.logo, color: 0x07090a, transparent: true, opacity: .62, depthTest: false, depthWrite: false}));
       sombra.scale.setScalar(radio * 1.75); sombra.renderOrder = 3; mesh.add(sombra);
     }
     const eNodo = opc.etiqueta(a, false), lab = rotulo(eNodo); lab.position.set(0, -(radio + 4), 0); lab.center.set(.5, 0); mesh.add(lab);
@@ -143,7 +145,7 @@ export function crearSistemaSolar(ctx, opc) {
     tecleo.visible = false; mesh.add(tecleo);
     nodos.set(a.id, {id: a.id, mesh, mat, halo: hl, aro, linea, tecleo, label: eNodo, orbita, r, th0, w: 6.2832 / PERIODO[(i + (esCrit ? 2 : 0)) % PERIODO.length],
       tam: 1, color: new THREE.Color(color), estado: 'inactivo', vuelo: 0, pulso: -9, flash: -9, temblor: -9, tras: false, uni, onda: 0, razona: false, escribio: -9, radio,
-      nace: null, nk: 1, cuota: 0, barrido: null, sale: null});
+      nace: null, nk: 1, cuota: 0, barrido: null, sale: null, lab, sombra, a, piel: null, conPiel: false, act: 0});
   }
   const {r0: R0 = 110, paso: PASO = 52, rc: RC = 305, pc: PC = 26} = opc.radios ?? {}; // el teléfono las junta: su pantalla es angosta
   colocar(opc.agentes.filter(a => !a.critico), R0, PASO, TILT, false);
@@ -244,8 +246,37 @@ export function crearSistemaSolar(ctx, opc) {
     onda(nd.mesh, nd.barrido.a, 40);
   }
 
+  /** Aspecto «planetas» (v32): la piel cuelga del orbe (hereda órbita, nacimiento, pulso y temblor) y la esfera
+   *  deja de dibujarse pero sigue ahí para el clic. Se arma la primera vez que hace falta y se esconde al volver a orbes. */
+  const solV = new THREE.Vector3();
+  let solPiel = null, matNucleo = nucleoMesh.material;
+  function vestir(nd, P) {
+    const on = !!P;
+    if (on && !nd.piel) { nd.piel = P.piel({id: nd.id, color: '#' + nd.color.getHexString(), cerebros: ctx.cerebros?.() ?? []}, {radio: nd.radio, orbita: nd.orbita}); nd.mesh.add(nd.piel.grupo); }
+    nd.conPiel = on; nd.cerca = null; // el nivel de detalle se decide en el cuadro
+    if (!on) lod(nd, false);
+  }
+  /** Nivel de detalle (v32): lejos de la cámara (a más de LEJOS) la piel se esconde y vuelve el orbe simple de su color;
+   *  a esa distancia el planeta mide pocos píxeles y su detalle no se ve, pero costaría lo mismo dibujarlo. */
+  const LEJOS = 1000;
+  function lod(nd, cerca) {
+    if (nd.cerca === cerca) return; nd.cerca = cerca;
+    if (nd.piel) nd.piel.grupo.visible = cerca;
+    nd.mat.colorWrite = !cerca; nd.mat.depthWrite = !cerca;
+    if (nd.sombra) nd.sombra.visible = !cerca;
+    nd.lab.position.y = -((cerca ? nd.radio * 1.45 * 1.2 : nd.radio) + 4);
+  }
+  function vestirNucleo(P) {
+    if (P && !solPiel) solPiel = P.sol();
+    nucleoMesh.material = P ? solPiel.mat : matNucleo;
+  }
+  const cambiarCerebro = (entra, sale) => nodos.get('segundo-cerebro')?.piel?.nd.cambiar?.(entra, sale);
+
   /** Órbitas, estados, núcleo, pulsos y ondas de un cuadro. `vista`: {vel, foco, cuota(id), atenuado(id), piensa, ancho, alto, detalle} */
   function cuadro(t, dt, vista) {
+    const P = ctx.pieles?.() ?? null;
+    if ((nucleoMesh.material === solPiel?.mat) !== !!P) vestirNucleo(P);
+    if (P) { solPiel.anima(t, vista.piensa ? 1 : 0); grupo.getWorldPosition(solV); }
     nodos.forEach(nd => { // órbitas
       if (!reducir()) nd.th0 += nd.w * dt * vista.vel;
       let rr = nd.r, ang = nd.th0;
@@ -300,6 +331,15 @@ export function crearSistemaSolar(ctx, opc) {
       const trabajo = Math.sqrt(Math.min(1, Math.max(0, vista.trabajo?.(nd.id) ?? 0))), tam = .85 + .55 * trabajo;
       nd.tam = reducir() || Math.abs(tam - nd.tam) < .002 ? tam : nd.tam + (tam - nd.tam) * Math.min(1, dt * .8);
       nd.mesh.scale.setScalar(nd.nk * nd.tam * (1 + (reducir() ? 0 : pop * .35 + fl * .3)));
+      if (nd.conPiel !== !!P) vestir(nd, P);
+      if (nd.conPiel) { // la piel se anima con el trabajo; lejos de la cámara o en gráficos bajos se queda quieta (ahorra cuadros)
+        nd.act += ((trab ? 1 : 0) - nd.act) * Math.min(1, dt * 2.5);
+        const cerca = nd.mesh.getWorldPosition(v1).distanceTo(camera.position) < LEJOS;
+        lod(nd, cerca);
+        const quieta = sobrio() || !cerca; // escondida no se anima; con gráficos bajos se dibuja quieta
+        if (cerca && (!quieta || !nd.piel.quieta)) nd.piel.anima(t, quieta ? 0 : dt * vista.vel, nd.act, solV);
+        nd.piel.quieta = quieta;
+      }
       nd.tecleo.visible = vista.detalle && (e === 'trabajando' || e === 'pensando'); // «escribiendo…»
       // razonando (sin salida reciente) la superficie ondula; en cuanto llega texto o una herramienta, se calma y el tecleo gira rápido
       const escribiendo = nd.tecleo.visible && t - nd.escribio < 1.5, razona = nd.tecleo.visible && !escribiendo && !reducir();
@@ -345,7 +385,7 @@ export function crearSistemaSolar(ctx, opc) {
     N.masa += (metaMasa - N.masa) * (reducir() ? 1 : Math.min(1, dt * 1.5));
     const ren = Math.max(0, 1 - (t - N.renace) / 1.6), inflar = sobrio() ? 0 : Math.sin(Math.min(1, (t - N.renace) / 1.6) * Math.PI) * .35 * (ren > 0 ? 1 : 0);
     const rojo = resta === null ? 0 : Math.min(1, Math.max(0, (.4 - resta) / .4)) * (1 - ren);
-    N.tintes ??= [N.mesh, N.brillo, ...N.jaulas, N.halo].map(o => [o.material.color, o.material.color.clone()]);
+    N.tintes ??= [matNucleo, ...[N.brillo, ...N.jaulas, N.halo].map(o => o.material)].map(m => [m.color, m.color.clone()]); // matNucleo: con piel de sol el núcleo dibuja otro material
     for (const [c, base] of N.tintes) c.copy(base).lerp(colores.berm, rojo * .85).multiplyScalar(1 - rojo * .3 + ren * .4);
     nucleo.scale.setScalar(N.masa + inflar); // todo el sol (esfera, jaulas y halo) gana o pierde masa
     N.mesh.scale.setScalar((vista.piensa && !reducir() ? 1 + .08 * Math.sin(t * 5) : 1 + (reducir() ? 0 : .02 * Math.sin(t * 1.5))) + (reducir() ? 0 : popN * .2) + tec * .045);
@@ -398,7 +438,7 @@ export function crearSistemaSolar(ctx, opc) {
     grupo.removeFromParent();
   }
 
-  return {grupo, centro, nucleo: N, nodos, pulsos, cuadro, pulso, limpiar, escribe, oir, archivo, nacer, barrido, agregar, quitar, recolorear, posMundo, destruir,
+  return {grupo, centro, nucleo: N, nodos, pulsos, cuadro, pulso, limpiar, escribe, oir, archivo, nacer, barrido, agregar, quitar, recolorear, posMundo, destruir, cambiarCerebro,
     objetivos: () => [N.mesh, ...[...nodos.values()].map(nd => nd.mesh)],
     idDe: mesh => mesh === N.mesh ? opc.id : [...nodos.values()].find(nd => nd.mesh === mesh)?.id};
 }

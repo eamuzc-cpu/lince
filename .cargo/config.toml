@@ -1,0 +1,4 @@
+# Enlaza el runtime de C dentro del .exe: así `cargo build` no deja un lince.exe que pide VCRUNTIME140.dll
+# (el «Microsoft Visual C++ Redistributable», que muchos PC no tienen). Lo mismo lo aplica herramientas\construir-instalador.ps1.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

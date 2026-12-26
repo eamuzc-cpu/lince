@@ -181,13 +181,8 @@ fn bloque_equipo(cfg: &Config) -> String {
         };
         let term = if a.tiene_terminal { "con terminal" } else { "sin terminal" };
         let costo = etiqueta_costo(a);
-        let respaldo = a
-            .respaldo_id
-            .as_deref()
-            .filter(|r| !r.is_empty())
-            .and_then(|r| cfg.modelo(r).map(|m| m.nombre.as_str()).or(Some(r)))
-            .map(|r| format!("; respaldo automático: {r}"))
-            .unwrap_or_default();
+        let nombres: Vec<String> = a.respaldos().into_iter().map(|r| cfg.modelo_para(r).map_or_else(|| r.to_string(), |m| m.nombre)).collect();
+        let respaldo = if nombres.is_empty() { String::new() } else { format!("; respaldo automático: {}", nombres.join(" → ")) };
         let aviso_term = if a.tiene_terminal { "" } else { " SIN TERMINAL: no ejecuta comandos (hashes, medidas, git, tests); eso se pide a un puesto con terminal." };
         s.push_str(&format!("- {} ({} · {}; [{costo}], {permisos}, {term}{respaldo}): {}{aviso_term}", a.id, a.nombre, a.modelo, a.rol));
         if !a.nota_tecnica.trim().is_empty() {

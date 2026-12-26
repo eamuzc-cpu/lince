@@ -3,7 +3,11 @@
 use crate::{checkpoint::Archivo, sesiones::Sesion};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path, sync::PoisonError};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+    sync::PoisonError,
+};
 
 /// El orden es la precedencia: leer algo ya modificado no le quita la marca.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -100,12 +104,77 @@ fn publicar(ses: &Sesion, mapa: &Mapa, nuevos: Vec<(String, Toque, Tipo)>) {
         return;
     }
     for (ruta, toque, accion) in nuevos {
-        ses.bus.emitir(json!({"t":"tocado","ruta":ruta,"toque":toque,"accion":accion}));
+        ses.emitir_de_orden(json!({"t":"tocado","ruta":ruta,"toque":toque,"accion":accion}));
     }
     let escrito = serde_json::to_string(mapa).map_err(std::io::Error::other).and_then(|t| std::fs::write(&ses.tocados_json, t));
     // La carpeta de la sesión puede no existir en pruebas; perder una marca no justifica avisar al usuario.
     if let Err(e) = escrito {
         crate::registro(&format!("no se pudo guardar tocados.json: {e}"));
+    }
+}
+
+/// Más grande que esto no se copia (el teléfono tampoco lo abre).
+const TOPE_COPIA: u64 = 500_000;
+/// Órdenes de las que se guarda el «antes».
+const ORDENES_CON_COPIA: usize = 60;
+
+fn carpeta_antes(ses: &Sesion, orden: u64) -> PathBuf {
+    ses.tocados_json.with_file_name("antes").join(format!("{}-{orden}", ses.conversacion()))
+}
+
+fn copia_de(ses: &Sesion, orden: u64, rel: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    carpeta_antes(ses, orden).join(crate::remoto::hex(&Sha256::digest(rel.to_lowercase().as_bytes())))
+}
+
+/// Cómo estaba `rel` antes de que la orden lo cambiara (vacío: no existía). `None`: no quedó copia.
+pub fn antes_de(ses: &Sesion, orden: u64, rel: &str) -> Option<String> {
+    std::fs::read(copia_de(ses, orden, rel)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Guarda cómo estaba un archivo antes de su primera edición en la orden: en carpetas sin Git no hay checkpoint con qué
+/// comparar. Claude siempre lee antes de editar, así que vale lo leído (`leidos`): al llegar el aviso de la edición, el
+/// archivo ya puede estar cambiado.
+/// shortcut: no cubre lo que cambie un comando de consola ni a los agentes que no son Claude; para eso, activar Git.
+pub fn copiar_antes(ses: &Sesion, orden: u64, leidos: &mut HashMap<String, Vec<u8>>, nombre: &str, ruta: &str) {
+    let Some(rel) = relativa(&ses.carpeta, ruta).filter(|r| !r.split('/').any(crate::vista::es_sensible)) else { return };
+    let real = ses.carpeta.join(&rel);
+    let leer = || match std::fs::metadata(&real) {
+        Ok(m) if m.is_file() && m.len() <= TOPE_COPIA => std::fs::read(&real).ok(),
+        Ok(_) => None,
+        Err(_) => Some(vec![]),
+    };
+    match nombre {
+        "Read" => {
+            if let Some(b) = leer() {
+                leidos.insert(rel, b);
+            }
+        }
+        "Edit" | "MultiEdit" | "Write" => {
+            let destino = copia_de(ses, orden, &rel);
+            if destino.exists() {
+                return;
+            }
+            let Some(b) = leidos.remove(&rel).or_else(leer).filter(|b| !b.contains(&0)) else { return };
+            let dir = carpeta_antes(ses, orden);
+            if !dir.exists() {
+                podar(dir.parent().unwrap_or(&dir));
+            }
+            if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&destino, b)) {
+                crate::registro(&format!("no se pudo guardar cómo estaba un archivo antes de la orden: {e}"));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Deja sitio para una orden más: borra las copias de las más viejas.
+fn podar(base: &Path) {
+    let Ok(rd) = std::fs::read_dir(base) else { return };
+    let mut v: Vec<_> = rd.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
+    v.sort();
+    for (_, p) in v.iter().take((v.len() + 1).saturating_sub(ORDENES_CON_COPIA)) {
+        let _ = std::fs::remove_dir_all(p);
     }
 }
 

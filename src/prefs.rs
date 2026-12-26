@@ -53,6 +53,8 @@ pub struct Apariencia {
     pub mostrar_gasto: bool,
     /// Tema del editor de código: «grafito» (por defecto), «obsidiana», «claro» o «contraste».
     pub tema_editor: String,
+    /// Aspecto de los orbes en Órbitas: «orbes» (esferas, por defecto) o «planetas» (cada agente con su mundo).
+    pub aspecto_orbes: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +170,7 @@ impl Default for Apariencia {
             constelacion_carpeta_notas: "_lince".into(),
             mostrar_gasto: false,
             tema_editor: "grafito".into(),
+            aspecto_orbes: "orbes".into(),
         }
     }
 }
@@ -306,6 +309,9 @@ impl Prefs {
         rango("tamano_fuente", self.apariencia.tamano_fuente, 90, 130)?;
         if !matches!(self.apariencia.tema_editor.as_str(), "grafito" | "obsidiana" | "claro" | "contraste") {
             return Err("tema_editor: debe ser «grafito», «obsidiana», «claro» o «contraste»".into());
+        }
+        if !matches!(self.apariencia.aspecto_orbes.as_str(), "orbes" | "planetas") {
+            return Err("aspecto_orbes: debe ser «orbes» o «planetas»".into());
         }
         if !matches!(self.apariencia.movimiento.as_str(), "sistema" | "animado" | "reducido") {
             return Err("movimiento: debe ser «sistema», «animado» o «reducido»".into());

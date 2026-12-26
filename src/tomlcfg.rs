@@ -27,6 +27,9 @@ pub struct ModeloEdit {
     pub nota_tecnica: String,
     pub color: String,
     pub timeout_s: u64,
+    /// Niveles elegibles (el comando lleva `{nivel}`); vacío = sin niveles.
+    pub niveles: Vec<String>,
+    pub nivel_defecto: String,
 }
 
 impl From<&ModeloCfg> for ModeloEdit {
@@ -52,6 +55,8 @@ impl From<&ModeloCfg> for ModeloEdit {
             nota_tecnica: m.nota_tecnica.clone(),
             color: m.color.clone(),
             timeout_s: m.timeout_s,
+            niveles: m.niveles.clone(),
+            nivel_defecto: m.nivel_defecto.clone(),
         }
     }
 }
@@ -366,6 +371,24 @@ fn volcar_modelo(t: &mut Table, m: &ModeloEdit) {
     }
     poner(t, "color", m.color.trim().into());
     poner(t, "timeout_s", i64::try_from(m.timeout_s).unwrap_or(600).into());
+    // Solo se escriben si vienen: un editor que no conoce los niveles no los borra.
+    if !m.niveles.is_empty() {
+        poner(t, "niveles", lista(&m.niveles));
+    }
+    if !m.nivel_defecto.trim().is_empty() {
+        poner(t, "nivel_defecto", m.nivel_defecto.trim().into());
+    }
+}
+
+/// Quita de un `respaldo_id` (lista separada por comas) los eslabones del modelo `id` (con o sin `#nivel`).
+fn quitar_de_respaldos(t: &mut Table, id: &str) {
+    let Some(actual) = t.get("respaldo_id").and_then(Item::as_str).map(str::to_string) else { return };
+    let resto: Vec<&str> = crate::config::lista_ids(Some(&actual)).into_iter().filter(|r| crate::config::partir_ref(r).0 != id).collect();
+    if resto.is_empty() {
+        t.remove("respaldo_id");
+    } else {
+        poner(t, "respaldo_id", resto.join(", ").into());
+    }
 }
 
 /// Crea o actualiza una entrada en `[[modelos]]` conservando comentarios.
@@ -389,7 +412,7 @@ pub fn aplicar_modelo(texto: &str, m: &ModeloEdit, nuevo: bool) -> Result<String
 
 pub fn borrar_modelo(texto: &str, id: &str) -> Result<String, String> {
     let mut d = doc(texto)?;
-    let en_uso = |t: &Table| t.get("modelo_id").and_then(Item::as_str) == Some(id);
+    let en_uso = |t: &Table| t.get("modelo_id").and_then(Item::as_str).map(|m| crate::config::partir_ref(m).0) == Some(id);
     if d.get("director").and_then(Item::as_table).is_some_and(en_uso) {
         return Err(format!("el Director usa el modelo «{id}»: cambia el Director antes de borrarlo"));
     }
@@ -400,16 +423,12 @@ pub fn borrar_modelo(texto: &str, id: &str) -> Result<String, String> {
         return Err(format!("el puesto «{pid}» usa el modelo «{id}»: reasígnalo antes de borrarlo"));
     }
     // Si algún puesto lo tenía solo como respaldo, limpiamos ese respaldo automáticamente.
-    if let Some(dir) = d.get_mut("director").and_then(Item::as_table_mut)
-        && dir.get("respaldo_id").and_then(Item::as_str) == Some(id)
-    {
-        dir.remove("respaldo_id");
+    if let Some(dir) = d.get_mut("director").and_then(Item::as_table_mut) {
+        quitar_de_respaldos(dir, id);
     }
     if let Some(ag) = d.get_mut("agentes").and_then(Item::as_array_of_tables_mut) {
         for t in ag.iter_mut() {
-            if t.get("respaldo_id").and_then(Item::as_str) == Some(id) {
-                t.remove("respaldo_id");
-            }
+            quitar_de_respaldos(t, id);
         }
     }
     let mods = d.get_mut("modelos").and_then(Item::as_array_of_tables_mut).ok_or("no hay modelos")?;

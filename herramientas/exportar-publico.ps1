@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
 # LISTA BLANCA: lo que no está aquí no sale (.equipo, docs, memoria, lince.toml, capturas, claude-aislado.json…).
-$permitido = @('src', 'ui', 'tests', 'movil-app', 'assets', 'agentes', 'instalador', 'servidor', 'herramientas', 'docs/media',
+$permitido = @('src', 'ui', 'tests', 'movil-app', 'assets', 'agentes', 'instalador', 'servidor', 'herramientas', 'docs/media', '.cargo',
     'Cargo.toml', 'Cargo.lock', 'build.rs', 'README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'lince.ejemplo.toml', 'claude-aislado.ejemplo.json')
 
 $Destino = [IO.Path]::GetFullPath($Destino)
@@ -46,8 +46,11 @@ if (-not $compilo) { throw 'No compiló Lince (hace falta para el escáner).' }
 if (-not $empaquetado) { throw 'git archive falló.' }
 
 New-Item -ItemType Directory -Force $Destino | Out-Null
-tar -xf $tar -C $Destino
+# tar de Windows, no el de Git Bash (ese toma «C:» por un servidor remoto y falla en silencio).
+& (Join-Path $env:SystemRoot 'System32\tar.exe') -xf $tar -C $Destino
+if ($LASTEXITCODE) { throw 'tar no pudo extraer la exportación.' }
 Remove-Item $tar -Force
+if (-not (Test-Path (Join-Path $Destino 'Cargo.toml')) -or -not (Test-Path (Join-Path $Destino 'src'))) { throw "La exportación en $Destino quedó sin Cargo.toml ni src: no se publica." }
 $utf8 = New-Object Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $Destino '.gitignore'), "/target`n/instalador/target`n/dist/`n/memoria/`n/lince.toml`n*.log`n*.gen.json`n", $utf8)
 

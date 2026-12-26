@@ -457,3 +457,21 @@ fn conflictos_casos() {
     ui.insert("izq".to_string(), "B".to_string());
     let _ = conflictos(&ui, "no-es-atajo");
 }
+
+#[test]
+fn aspecto_orbes_por_defecto_orbes_y_solo_valores_conocidos() {
+    // Por defecto se ven los orbes de siempre; «planetas» es opcional.
+    assert_eq!(Apariencia::default().aspecto_orbes, "orbes");
+    let con = |v: &str| {
+        let mut p = Prefs::default();
+        p.apariencia.aspecto_orbes = v.into();
+        p.validar()
+    };
+    assert!(con("orbes").is_ok());
+    assert!(con("planetas").is_ok());
+    let e = con("pieles").unwrap_err();
+    assert!(e.contains("aspecto_orbes"), "mensaje: {e}");
+    // Un prefs.json viejo, sin el campo, toma el valor por defecto.
+    let a: Apariencia = serde_json::from_str(r#"{"velocidad_orbitas": 1.0}"#).unwrap();
+    assert_eq!(a.aspecto_orbes, "orbes");
+}

@@ -304,7 +304,9 @@ pub fn es_remota(h: &HeaderMap, puerto: u16) -> bool {
 pub fn es_publica(metodo: &Method, patron: &str) -> bool {
     matches!(
         (metodo.as_str(), patron),
-        ("GET", "/movil/ping" | "/movil/emparejar" | "/movil/manifest.webmanifest" | "/movil/icono-192.png" | "/movil/icono-512.png" | "/.well-known/assetlinks.json") | ("POST", "/movil/emparejar")
+        ("GET", "/movil/ping" | "/movil/emparejar" | "/movil/manifest.webmanifest" | "/movil/icono-192.png" | "/movil/icono-512.png" | "/.well-known/assetlinks.json")
+            // El visor: su permiso (en la URL) lo da `POST /api/movil/vista/{id}` a un dispositivo vinculado.
+            | ("GET", "/movil/vista/{permiso}/{*ruta}") | ("POST", "/movil/emparejar")
     )
 }
 
@@ -377,6 +379,8 @@ const REMOTAS: &[(&str, &str)] = &[
     ("GET", "/api/movil/codigo/{id}/archivo"),
     ("GET", "/api/movil/codigo/{id}/anterior"),
     ("PUT", "/api/movil/codigo/{id}/archivo"),
+    // v2.2: el visor de páginas (`vista_movil`): solo entrega un permiso de lectura de UN archivo de la sesión y su carpeta.
+    ("POST", "/api/movil/vista/{id}"),
 ];
 
 /// Las que cambian archivos: solo con «Editar código desde este teléfono» encendido para ese dispositivo.

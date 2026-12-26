@@ -10,6 +10,7 @@ import {crearHijos} from '/hijos.js';
 import {crearSesiones3d} from '/sesiones3d.js';
 import {notasEnChat} from '/notas-chat.js';
 import {crearDuelo} from '/duelo.js';
+import {crearActividad} from '/actividad.js';
 import {crearAsteroides} from '/asteroides.js';
 import {crearMotas, glowTextura, aroTextura} from '/motas3d.js';
 import {crearVisuales} from '/visuales.js';
@@ -141,19 +142,23 @@ function verHub(si) {
   if (si) { const c = $('hub-centro'); c.classList.remove('enciende'); void c.offsetWidth; c.classList.add('enciende'); M.cine?.parar(); HUB.pintar(); hubFirma = ''; hubPintar(); $('hub-txt').focus(); }
 }
 $('btn-hub').addEventListener('click', () => verHub($('hub-centro').hidden));
-// Botón «Servidor»: el Lince del servidor en otra ventana (túnel SSH al puerto 7880). Dentro de esa ventana no se muestra.
+// Botón «Servidor» / «Volver al PC»: cambia de equipo en ESTA ventana (el del servidor llega por un túnel SSH al puerto 7880).
 const EN_SERVIDOR = location.port === '7880';
-if (EN_SERVIDOR) { $('btn-servidor').hidden = true; document.title = 'Lince del servidor'; }
+if (EN_SERVIDOR) {
+  document.title = 'Lince del servidor'; document.documentElement.classList.add('en-servidor'); $('marca-servidor').hidden = false;
+  $('btn-servidor').title = 'Volver al Lince de tu PC'; $('btn-servidor').setAttribute('aria-label', 'Volver al Lince de tu PC');
+}
 $('btn-servidor').addEventListener('click', async () => {
+  if (EN_SERVIDOR) { location.href = 'http://127.0.0.1:7878/'; return; }
   const b = $('btn-servidor'); if (b.disabled) return;
   b.disabled = true; b.classList.add('piensa'); avisoFlotante('Conectando con el servidor…');
   try {
     const r = await fetch('/api/servidor-remoto/abrir', {method: 'POST'});
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) avisoFlotante(j.error || `No se pudo abrir el servidor (${r.status}).`, true);
-    else avisoFlotante('Lince del servidor abierto en otra ventana.');
+    if (r.ok) { location.href = j.url; return; }
+    avisoFlotante(j.error || `No se pudo abrir el servidor (${r.status}).`, true);
   } catch (e) { avisoFlotante(`No se pudo abrir el servidor: ${e.message}`, true); }
-  finally { b.disabled = false; b.classList.remove('piensa'); }
+  b.disabled = false; b.classList.remove('piensa');
 });
 // Clic en el director o /chat: al chat. Clic en un agente o /agente <nombre>: su actividad. Ambos salen del Hub.
 // Todo se abre dentro del Hub, en un panel de terminal: chat, lista de agentes o la actividad de uno.
@@ -590,7 +595,7 @@ async function iniciar3D() {
   const camera = new THREE.PerspectiveCamera(45, 1, 1, 9000); // far 9000: las constelaciones (v19) están a 1450 u por encima de las órbitas
   camera.position.set(0, 430, 640);
   const controls = new OrbitControls(camera, renderer.domElement);
-  Object.assign(controls, {enableDamping: true, dampingFactor: .06, enablePan: false, minDistance: 80, maxDistance: 1100,
+  Object.assign(controls, {enableDamping: true, dampingFactor: .06, enablePan: false, minDistance: 80, maxDistance: 2400, // 2400: con 15+ orbes hay que alejarse más para verlos todos
                            autoRotate: !reducir, autoRotateSpeed: .6});
   M.controles = controls; // para los tests E2E: ¿autorrota?
   controls.addEventListener('start', () => { M.cine?.parar(); VIS?.directora.parar(); M.toma = null; M.tocando = true; clearTimeout(M.tt); if (M.vuelo) { M.vuelo = null; aterrizarSector(M.sector, false); } if (M.viaje) { M.viaje = null; limites(); } }); // arrastrar durante un vuelo cede el control al usuario
@@ -645,7 +650,14 @@ async function iniciar3D() {
   const D_REF = camera.position.length();
   const aroTex = aroTextura(THREE);
   // El sistema del Director principal (los apagados también orbitan: quedan atenuados, no desaparecen). Los hijos usan lo mismo.
-  const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => motas.mota(...a), reducir: () => reducir, D_REF};
+  // Aspecto «planetas» (v32): el módulo de pieles se baja solo la primera vez que se activa; mientras llega, se ven orbes.
+  let PIELES = null, pielesPedidas = false;
+  const pieles = () => {
+    if ((PREFS?.apariencia.aspecto_orbes ?? 'orbes') !== 'planetas') return null;
+    if (!PIELES && !pielesPedidas) { pielesPedidas = true; import('/planetas3d.js').then(m => { PIELES = m.crearPieles(THREE, {camera, CSS2DObject, glow}); }).catch(e => { console.warn('pieles', e); }); }
+    return PIELES;
+  };
+  const base = {THREE, CSS2DObject, camera, h, M, halo, aroTex, mota: (...a) => motas.mota(...a), reducir: () => reducir, D_REF, pieles, cerebros: () => cerebrosDeReserva()};
   // Tareas en cola como rocas de un cinturón exterior (v27): una sola malla instanciada para toda la escena.
   base.asteroides = M.asteroides = crearAsteroides({THREE, padre: scene, max: 40, reducir: () => reducir});
   /* Silueta de Hermes (caduceo alado) dibujada aquí: sin descargar nada. Blanca sobre transparente; el orbe la tiñe de sombra. */
@@ -803,7 +815,7 @@ async function iniciar3D() {
   const reloj = new THREE.Clock(); let objetivoDist = 770;
   // ---- sectores de cámara (v19): órbitas, y las constelaciones de Archivos e Historial más arriba ----
   const SECTORES = {
-    orbes: {pos: [0, 430, 640], tgt: [0, 0, 0], pan: false, min: 80, max: 1100},
+    orbes: {pos: [0, 430, 640], tgt: [0, 0, 0], pan: false, min: 80, max: 2400},
     archivos: {pos: [-480, 2130, -530], tgt: [-480, 1450, -100], pan: true, min: 35, max: 2400},
     historial: {pos: [960, 1860, 500], tgt: [960, 1450, -100], pan: true, min: 35, max: 2200},
     memoria: {pos: [ORIGEN_MEMORIA[0], 3580, -530], tgt: ORIGEN_MEMORIA, pan: true, min: 35, max: 2400},
@@ -1004,16 +1016,41 @@ async function iniciar3D() {
     M.foco = id; M.transicion = M.t; M.retTs = M.t; M.sombras(); objetivoDist = id ? (id === cfg.director ? 150 : 130) : 770;
   };
   let ultimoCuadro = 0, cuadros = 0, ventana = performance.now(), dtMedio = 1 / 60;
+  // Reposo (v32): en Órbitas, sin nadie trabajando, sin órdenes en vuelo y sin que toques nada, la escena va a 30 cuadros
+  // (20 si además la cámara está quieta). Cualquier gesto o evento la devuelve a 60 en el cuadro siguiente.
+  M.gesto = performance.now();
+  for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown']) cont.addEventListener(ev, () => { M.gesto = performance.now(); }, {passive: true});
+  const enReposo = ahora => {
+    if (M.sector !== 'orbes' || M.vuelo || M.viaje || M.lanzamiento || M.tocando || ahora - M.gesto < 2500 || M.t - (M.transicion ?? -9) < 2) return 0;
+    if (sis.pulsos.length) return 0;
+    for (const nd of sis.nodos.values()) if (nd.estado === 'trabajando' || nd.estado === 'pensando' || nd.nace !== null || nd.sale !== null) return 0;
+    return controls.autoRotate ? 30 : 20;
+  };
+  // Resolución adaptativa en Órbitas (v32): si a 60 cuadros con foco no se llega a 45 por 3 s, baja la resolución un paso
+  // (hasta ×1); con 10 s holgados (≥ 58), la sube. Es lo mismo que la constelación hace con su calidad.
+  const RATIO_MAX = Math.min(devicePixelRatio, 2);
+  let lentos = 0, holgados = 0;
+  const ajustarResolucion = fps => {
+    const r = M.ratioOrbes ?? RATIO_MAX;
+    if (fps < 45) { holgados = 0; if (++lentos >= 3 && r > 1) { M.ratioOrbes = Math.max(1, r - .25); lentos = 0; M.aplicarConstelacion?.(); } }
+    else if (fps >= 58) { lentos = 0; if (++holgados >= 10 && r < RATIO_MAX) { M.ratioOrbes = Math.min(RATIO_MAX, r + .25); holgados = 0; M.aplicarConstelacion?.(); } }
+    else lentos = holgados = 0;
+  };
   renderer.setAnimationLoop(() => {
     if (document.hidden || M.pausado) return;
     const ahora = performance.now();
     // Tope: el de la calidad baja; si no, 60 (un monitor de 144 Hz no dibuja 144 veces la misma escena) y 30 si usas otra
     // ventana (Lince a la vista en otro monitor sigue animado, a mitad de costo de GPU).
-    const tope = M.topeFps || (document.hasFocus() ? 60 : 30);
+    M.reposo = enReposo(ahora);
+    const tope = M.topeFps || Math.min(document.hasFocus() ? 60 : 30, M.reposo || 60);
     if (ahora - ultimoCuadro < 1000 / tope - 5) return;
     ultimoCuadro = ahora; cuadros++;
     if (ahora - ventana >= 1000) { // si la ventana estuvo oculta, esa medida no cuenta
-      if (ahora - ventana < 2500) { M.fps = cuadros * 1000 / (ahora - ventana); if (M.sector !== 'orbes' && !M.vuelo && document.hasFocus()) vigilarFps(M.fps); } // sin foco va a 30 a propósito: no es lentitud
+      if (ahora - ventana < 2500) {
+        M.fps = cuadros * 1000 / (ahora - ventana);
+        if (M.sector !== 'orbes' && !M.vuelo && document.hasFocus()) vigilarFps(M.fps); // sin foco va a 30 a propósito: no es lentitud
+        else if (M.sector === 'orbes' && !M.reposo && !M.vuelo && !M.viaje && document.hasFocus()) ajustarResolucion(M.fps); // en reposo va lento a propósito
+      }
       cuadros = 0; ventana = ahora;
     }
     // En pleno viaje, un cuadro trabado (carga de datos, GC) no adelanta el reloj más que un cuadro normal: se nota como pausa
@@ -1162,7 +1199,7 @@ async function iniciar3D() {
   // La resolución y el tope de cuadros de la calidad solo rigen en la constelación: las órbitas quedan como siempre.
   M.aplicarConstelacion = () => {
     const {calidad, max} = base3d.prefs(), enConstelacion = M.sector !== 'orbes', c = calidadDe(calidad);
-    const ratio = enConstelacion ? c.pixel(devicePixelRatio) : Math.min(devicePixelRatio, 2);
+    const ratio = enConstelacion ? c.pixel(devicePixelRatio) : M.ratioOrbes ?? Math.min(devicePixelRatio, 2);
     if (renderer.getPixelRatio() !== ratio) renderer.setPixelRatio(ratio);
     M.topeFps = enConstelacion ? c.fps : 0;
     for (const c of constelaciones()) c.calidad(calidad);
@@ -1258,7 +1295,7 @@ function pintarNodo(id) {
   const colorTxt = colorOk(dirEf ? dirEf.color : a.color);
   if (id !== cfg.director) n.estado = e;
   else {
-    n.mesh.material.color.set(colorTxt);
+    n.mesh.material.color?.set(colorTxt); // con aspecto «planetas» el núcleo lleva la superficie de sol (sin color propio)
     for (const j of n.jaulas) j.material.color.set(colorTxt);
   }
   n.label.dataset.e = clave;
@@ -3516,6 +3553,7 @@ function vigilarFps(fps) {
 }
 /** Lo que muestra Configuración en vivo (null si no se está viendo la constelación). */
 function medidasConstelacion() {
+  if (M.ok && M.sector === 'orbes') return {fps: Math.round(M.fps ?? 0), orbitas: true, reposo: !!M.reposo, resolucion: M.renderer?.getPixelRatio() ?? null}; // (v32) también se mide Órbitas
   const m = M.ok ? constelacionDe(M.sector)?.medidas() : null;
   return m && {fps: Math.round(M.fps ?? 0), ...m};
 }
@@ -3536,6 +3574,8 @@ async function abrirEstudio(agente = '') {
   if (await oAviso(r)) EDITOR.abrirWeb((await r.json()).url + (agente && '#' + agente), 'Estudio');
 }
 $('btn-estudio').addEventListener('click', () => abrirEstudio());
+// Lo que hace cada sistema hijo ahora mismo, arriba del chat (el que miras en 3D, abierto).
+const ACT = crearActividad($('actividad'), {visto: () => (M.vista?.tipo === 'hijo' ? M.vista.id : null)});
 $('chat-3d').addEventListener('click', verConversacionEn3D);
 $('chat-nota').addEventListener('click', async () => {
   if (!activa) return;
@@ -3719,9 +3759,19 @@ async function refrescarEquipo(ev) {
     avisoFlotante(`Director ${d.override ? `en «${activa.nombre}»` : 'global'}: ${d.modelo}`);
   }
 }
+/** Los cerebros de reserva (Segundo Cerebro con aspecto «planetas»): el respaldo del Director y otro modelo que pueda dirigir. */
+const cerebroInfo = id => { const m = cfg.modelos.find(x => x.id === id); return m ? {nombre: m.nombre, color: colorOk(m.color || AMBAR)} : null; };
+function cerebrosDeReserva() {
+  const actual = directorEfectivo().modeloId, ids = [cfg.directorRespaldo?.modelo_id, ...cfg.modelos.filter(x => x.puede_dirigir).map(x => x.id)];
+  return [...new Set(ids)].filter(id => id && id !== actual).slice(0, 2).map(cerebroInfo).filter(Boolean);
+}
+let cerebroActual = null; // cuando cambia quién dirige (a mano o por respaldo), un gemelo vuela al sol y el anterior sale
 function pintarChipDir() {
   const b = $('chip-dir'); if (!b) return;
   const d = directorEfectivo(), r = activa?.S.respaldo;
+  const ahora = r?.modelo_id ?? d.modeloId;
+  if (cerebroActual && ahora && ahora !== cerebroActual && M.ok) { const e = cerebroInfo(ahora), sl = cerebroInfo(cerebroActual); if (e) M.principal?.cambiarCerebro?.(e, sl); }
+  cerebroActual = ahora;
   const usado = r ? cfg.modelos.find(x => x.id === r.modelo_id) : null;
   $('dir-pt').style.background = colorOk(r?.color || d.color);
   $('dir-nom').textContent = r ? (usado?.nombre ?? r.modelo) : d.nombreCorto;
@@ -3876,8 +3926,9 @@ fetch('/api/asistente').then(r => r.json()).then(d => { if (d.pendiente) { fetch
 window.__lince = { get PREFS() { return PREFS; }, abrirAsistente, get MEMO() { return MEMO; }, get HERR() { return HERR; }, vigilarFps, medidasConstelacion, procesar, M, mostrarModulo, abrirVista, abrirConfiguracion, cfg, recibirSaldos, vistaDoc, CTA, get reducir() { return reducir; }, get S() { return S; }, get activa() { return activa; }, sesiones, crearSesion, activar, cerrarSesion,get CONST() { return CONST; }, get EPIS() { return EPIS; }, abrirNota, abrirInspector, EDITOR };
 window.__carga?.paso('conectando agentes…');
 for (const v of await (await fetch('/api/sesiones')).json()) añadirSesion(v);
-const ultima = ls.get('lince.activa');
-activar(sesiones.has(ultima) ? ultima : [...sesiones.keys()][0]);
+const ultima = ls.get('lince.activa'), pedida = new URLSearchParams(location.search).get('sesion'); // ?sesion=: viene de la pestaña Sistemas del otro equipo
+activar(sesiones.has(pedida) ? pedida : sesiones.has(ultima) ? ultima : [...sesiones.keys()][0]);
+if (pedida) history.replaceState(null, '', location.pathname);
 setTimeout(() => avisoCarpetaLince(activa), 1500); // una vez por carpeta: «Seguir igual» la recuerda
 if (ls.get('lince.solo', false)) setSolo(true);
 if (ls.get('lince.vista-hub', false)) verHub(true);

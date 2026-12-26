@@ -1,5 +1,5 @@
 //! Pruebas de `llaves.rs`: nunca se serializa la llave, prioridad Lince > Windows, inyección solo de lo declarado,
-//! la prueba contra el proveedor (un servidor local) y el `--standalone` de opencode.
+//! la prueba contra el proveedor (un servidor local).
 use super::*;
 use serde_json::json;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -176,27 +176,6 @@ async fn probar_manda_la_llave_solo_a_su_proveedor_y_muestra_el_estado() {
     assert!(!p.ok && !p.mensaje.contains("nvapi-0123456789"), "{}", p.mensaje);
     // SAFETY: igual que arriba.
     unsafe { std::env::remove_var("LINCE_NVIDIA_BASE") };
-}
-
-#[test]
-fn opencode_con_llaves_corre_con_su_propio_servidor() {
-    use crate::agente::privado_si_hay_llave as privado;
-    let comando = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let con = agente("nemotron", &["NVIDIA_API_KEY"], &["x"]);
-    let mut a = comando(&["powershell", "-File", "C:\\x\\opencode.ps1", "run", "-m", "nvidia/x", "--auto", "pedido"]);
-    privado(&mut a, &con);
-    assert_eq!(a[3..6], ["run", "--standalone", "-m"], "{a:?}");
-    privado(&mut a, &con);
-    assert_eq!(a.iter().filter(|x| *x == "--standalone").count(), 1, "una sola vez");
-    let mut b = comando(&["opencode", "run", "--server", "http://x", "p"]);
-    privado(&mut b, &con);
-    assert!(!b.contains(&"--standalone".to_string()), "si ya elige servidor, no se toca");
-    let mut c = comando(&["claude", "-p", "run"]);
-    privado(&mut c, &con);
-    assert_eq!(c, comando(&["claude", "-p", "run"]), "no es opencode");
-    let mut d = comando(&["opencode", "run", "p"]);
-    privado(&mut d, &agente("sin-llaves", &[], &["x"]));
-    assert_eq!(d, comando(&["opencode", "run", "p"]), "sin llaves declaradas no hay nada que heredar");
 }
 
 #[test]

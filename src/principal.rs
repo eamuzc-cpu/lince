@@ -208,6 +208,9 @@ pub fn crear(est: &Compartido, url: &str) -> Result<Principal> {
     // Perfil propio: no comparte nada con el Edge del usuario.
     let mut contexto = WebContext::new(Some(est.orq.join("memoria").join("webview2")));
     let puerto = est.cfg.servidor.puerto;
+    // El Lince del servidor (túnel SSH) se abre en esta misma ventana si hay un servidor configurado.
+    let tunel = crate::tunel::destino(est).map(|_| crate::tunel::PUERTO);
+    let es_servidor = move |uri: &str| tunel.is_some_and(|p| origen_lince(uri, p));
     let proxy = bucle.create_proxy();
     let proxy_soltar = bucle.create_proxy();
     let constructor = WebViewBuilder::new_with_web_context(&mut contexto)
@@ -215,7 +218,9 @@ pub fn crear(est: &Compartido, url: &str) -> Result<Principal> {
         .with_background_color(FONDO)
         .with_devtools(cfg!(debug_assertions))
         .with_ipc_handler(move |req| {
-            if origen_lince(&req.uri().to_string(), puerto)
+            // Solo mover, minimizar, maximizar y cerrar la ventana: también desde la página del servidor.
+            let uri = req.uri().to_string();
+            if (origen_lince(&uri, puerto) || es_servidor(&uri))
                 && let Some(o) = orden_ipc(req.body())
             {
                 // Falla solo si la ventana ya se está cerrando.
@@ -223,7 +228,7 @@ pub fn crear(est: &Compartido, url: &str) -> Result<Principal> {
             }
         })
         .with_navigation_handler(move |uri| {
-            let propia = uri == "about:blank" || origen_lince(&uri, puerto);
+            let propia = uri == "about:blank" || origen_lince(&uri, puerto) || es_servidor(&uri);
             if !propia {
                 abrir_fuera(&uri);
             }
@@ -337,7 +342,10 @@ impl Principal {
                         }
                         Orden::Guion => {
                             let guiones = std::mem::take(&mut *GUIONES.lock().unwrap_or_else(PoisonError::into_inner));
-                            if let Some(w) = &web {
+                            // Las rutas (y el texto) de lo que arrastras solo van a la página del PC, nunca a la del servidor.
+                            if let Some(w) = &web
+                                && w.url().is_ok_and(|u| origen_lince(&u, est.cfg.servidor.puerto))
+                            {
                                 for g in guiones {
                                     if let Err(e) = w.evaluate_script(&g) {
                                         registro(&format!("no se pudo entregar el arrastre a la UI: {e}"));

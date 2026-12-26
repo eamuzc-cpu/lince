@@ -329,3 +329,42 @@ h2{font:600 15px/1.2 var(--f-tit);letter-spacing:-.005em;text-transform:none;col
 .hoja::before{content:'';flex:none;display:block;width:36px;height:4px;margin:8px auto 0;border-radius:2px;background:var(--ret)}
 .toast{border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.5)}
 @media (prefers-reduced-motion:reduce){.btn,.tabs button .ico,.tarjeta-sis{transition:none}}
+/* v4: barra de 5 pestañas, Hub como cara del Mapa, sectores en un menú y equipo (PC o servidor) */
+.tabs{grid-template-columns:repeat(5,1fr)}
+.flota{position:absolute;top:10px;z-index:4;display:flex;align-items:center;gap:6px;min-height:40px;padding:0 12px;border:1px solid var(--ret);border-radius:20px;background:rgba(20,24,26,.88);color:var(--hueso);font:500 13px var(--f-ui);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);touch-action:manipulation;user-select:none;-webkit-user-select:none;transition:transform .12s ease-out,border-color .15s}
+.flota:active{transform:scale(.96)}
+.flota .ico{width:18px;height:18px}
+.flota[hidden]{display:none}
+.vista-btn{right:12px}
+.vista-btn .ico{color:var(--ambar)}
+.sector-btn{left:12px}
+.sector-btn .ico{color:var(--mute)}
+.sector-btn[aria-expanded=true]{border-color:var(--ambar)}
+.sectores{position:absolute;top:56px;left:12px;z-index:5;display:flex;flex-direction:column;gap:2px;min-width:168px;margin:0;padding:4px;border:1px solid var(--ret);border-radius:14px;background:var(--graf);box-shadow:0 12px 32px rgba(0,0,0,.45)}
+.sectores[hidden]{display:none}
+.sectores button{min-height:44px;padding:0 14px;text-align:left;border-radius:10px;font:500 14px var(--f-ui)}
+.pildora{margin-top:58px}
+.vista.hub{padding-top:58px}
+.equipo{min-height:30px;padding:0 10px;border:1px solid var(--ret);border-radius:15px;background:none;color:var(--mute);font:600 11px var(--f-ui);letter-spacing:.02em;flex:none}
+.equipo[data-e=servidor]{border-color:rgba(76,201,176,.5);color:var(--cian)}
+.equipo[data-e=pc]{border-color:rgba(229,154,56,.5);color:var(--ambar)}
+.equipo[hidden]{display:none}
+.equipo-fila[aria-current=true] .vacio{color:var(--cian)}
+.hoja-cuerpo>.btn{width:100%;margin:10px 0 4px}
+@media (prefers-reduced-motion:reduce){.flota{transition:none}}
+/* v4: visor de páginas */
+.visor{background:var(--obs)}
+.vis-caja{position:relative;flex:1;min-height:0;overflow:hidden;background:#fff}
+.vis-marco{display:block;width:100%;height:100%;border:0;transform-origin:0 0;background:#fff}
+.cod-fila.ver span::after{content:'  ver';color:var(--cian);font:500 11px var(--f-ui)}
+/* Las etiquetas 3D traen su propio z-index: que no salgan de su mapa (ni tapen el editor o el visor). */
+.escena{isolation:isolate}
+.visor .ed-cab .btn{min-width:44px;padding:0 10px;font-weight:600}
+
+/* Archivos que tocó cada orden: tocar abre el archivo con los cambios resaltados */
+.tocados{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.tocado{display:inline-flex;align-items:center;gap:6px;max-width:100%;min-height:36px;padding:0 10px;border:1px solid var(--ret);border-radius:99px;background:var(--graf);color:var(--hueso);font:500 12px var(--f-mono);touch-action:manipulation;-webkit-user-select:none;user-select:none}
+.tocado span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px}
+.tocado small{font:400 11px var(--f-mono)}
+.tocado[data-e=D] span{text-decoration:line-through;color:var(--mute)}
+.tocado:active{border-color:var(--cian);transform:scale(.97)}
